@@ -223,9 +223,68 @@ impl EchoPress {
     }
 }
 
+/// One frame of Sound Wave: a spectrum drawn over the keys in `color`. `bands` are 0-1
+/// levels, bass first, spread across the keyboard's width; `xy` is each LED's
+/// key centre (0-1 across, 0-1 down). With `mirror` the bars grow out from the
+/// middle row instead of up from the bottom. `gain` scales the levels.
+pub fn sound_wave(
+    bands: &[f32],
+    leds: &[u8],
+    xy: &[[f32; 2]],
+    color: Rgb,
+    background: Rgb,
+    mirror: bool,
+    gain: f32,
+) -> Vec<(u8, Rgb)> {
+    let level_at = |x: f32| -> f32 {
+        if bands.is_empty() {
+            return 0.0;
+        }
+        // Linear between band centres, so a wide keyboard has no steps.
+        let pos = (x.clamp(0.0, 1.0) * bands.len() as f32 - 0.5).max(0.0);
+        let i = (pos as usize).min(bands.len() - 1);
+        let j = (i + 1).min(bands.len() - 1);
+        let t = pos - i as f32;
+        ((bands[i] * (1.0 - t) + bands[j] * t) * gain).min(1.0)
+    };
+    leds.iter()
+        .zip(xy)
+        .map(|(led, [x, y])| {
+            let level = level_at(*x);
+            // How far up the bar this key sits: 0 at its foot, 1 at the top.
+            let height = if mirror { (y - 0.5).abs() * 2.0 } else { 1.0 - y };
+            // A bar of 0 lights nothing; a bar just reaching a row lights it.
+            let lit = level > 0.04 && level >= height - 0.08;
+            (*led, if lit { color } else { background })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sound_wave_draws_bars_from_the_bottom() {
+        // Three keys in a column on the left (bass), three on the right.
+        let leds = [1, 2, 3, 4, 5, 6];
+        let xy = [[0.0, 0.0], [0.0, 0.5], [0.0, 1.0], [1.0, 0.0], [1.0, 0.5], [1.0, 1.0]];
+        let (fg, bg) = ([0, 255, 0], [0, 0, 0]);
+        // Loud bass, silent treble.
+        let f = sound_wave(&[1.0, 0.0], &leds, &xy, fg, bg, false, 1.0);
+        assert_eq!(f[2].1, fg, "bottom of the bass bar");
+        assert_eq!(f[0].1, fg, "top of the bass bar");
+        assert!(f[3..].iter().all(|(_, c)| *c == bg), "treble stays dark");
+        // Half height: the middle row lights, the top does not.
+        let f = sound_wave(&[0.5, 0.5], &leds, &xy, fg, bg, false, 1.0);
+        assert_ne!(f[1].1, bg);
+        assert_eq!(f[0].1, bg);
+        // Mirrored, a small level lights only the middle row.
+        let f = sound_wave(&[0.1, 0.1], &leds, &xy, fg, bg, true, 1.0);
+        assert_eq!(f[1].1, fg);
+        assert_eq!(f[0].1, bg);
+        assert_eq!(f[2].1, bg);
+    }
 
     #[test]
     fn curves_start_and_end_in_place() {

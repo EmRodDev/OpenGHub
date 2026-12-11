@@ -74,13 +74,32 @@ pub enum SoftwareEffect {
         #[serde(default)]
         leds: Vec<u8>,
     },
+    /// A media-player spectrum drawn across the keys: each column is a
+    /// frequency band (bass on the left), its bar rising from the bottom row
+    /// (`style` "bars") or out from the middle ("mirror"), in `color` over
+    /// `background`. Per-key keyboards only: `xy` is each LED's key centre,
+    /// 0-1 across and down the keyboard, in `leds` order.
+    #[serde(rename_all = "camelCase")]
+    SoundWave {
+        color: String,
+        background: String,
+        sensitivity: u8,
+        #[serde(default)]
+        style: String,
+        #[serde(default)]
+        leds: Vec<u8>,
+        #[serde(default)]
+        xy: Vec<[f32; 2]>,
+    },
 }
 
 impl SoftwareEffect {
     /// Whether the per-key animator plays this rather than the zone streamer.
     pub fn is_per_key(&self) -> bool {
         match self {
-            SoftwareEffect::Starlight { leds, .. } | SoftwareEffect::EchoPress { leds, .. } => !leds.is_empty(),
+            SoftwareEffect::Starlight { leds, .. }
+            | SoftwareEffect::EchoPress { leds, .. }
+            | SoftwareEffect::SoundWave { leds, .. } => !leds.is_empty(),
             _ => false,
         }
     }
@@ -267,12 +286,16 @@ pub struct AudioLevels {
 
 pub struct AudioSource {
     latest: Arc<Mutex<AudioLevels>>,
+    /// [`SPECTRUM_BANDS`] levels, 0-1, bass first.
+    bands: Arc<Mutex<Vec<f32>>>,
     child: Mutex<Option<Child>>,
     stop: Arc<AtomicBool>,
 }
 
 const RATE: u32 = 22050;
 const CHUNK: usize = 1024;
+/// Bands of the spectrum Sound Wave draws, log-spaced over 40 Hz-10 kHz.
+pub const SPECTRUM_BANDS: usize = 24;
 
 impl AudioSource {
     /// Records the default sink's monitor through `parec` (PulseAudio or
@@ -294,9 +317,11 @@ impl AudioSource {
             .map_err(|e| Error::other(format!("parec is needed for the audio visualizer: {e}")))?;
         let mut stdout = child.stdout.take().expect("piped");
         let latest = Arc::new(Mutex::new(AudioLevels::default()));
+        let bands = Arc::new(Mutex::new(vec![0.0f32; SPECTRUM_BANDS]));
         let stop = Arc::new(AtomicBool::new(false));
         {
             let latest = Arc::clone(&latest);
+            let bands = Arc::clone(&bands);
             let stop = Arc::clone(&stop);
             std::thread::Builder::new()
                 .name("audio-visualizer".into())
@@ -306,6 +331,9 @@ impl AudioSource {
                     // peak (slow decay), so quiet and loud sources both use
                     // the whole range and a bass-heavy mix still shows treble.
                     let mut peaks = [0.02f32; 4];
+                    // The spectrum shares one gain, so its shape survives:
+                    // bass stays taller than treble, as in a media player.
+                    let mut spectrum_peak = 0.02f32;
                     while !stop.load(Ordering::SeqCst) {
                         if stdout.read_exact(&mut buf).is_err() {
                             break;
@@ -313,6 +341,17 @@ impl AudioSource {
                         let samples: Vec<f32> =
                             buf.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0).collect();
                         let raw = analyse(&samples);
+                        let spec = spectrum(&samples);
+                        let loudest = spec.iter().cloned().fold(0.0f32, f32::max);
+                        spectrum_peak = (spectrum_peak * 0.995).max(loudest).max(0.004);
+                        {
+                            let mut b = bands.lock();
+                            for (old, new) in b.iter_mut().zip(&spec) {
+                                let v = (new / spectrum_peak).min(1.0);
+                                // Bars jump up and fall back gently.
+                                *old = if v > *old { v } else { *old * 0.82 + v * 0.18 };
+                            }
+                        }
                         let values = [raw.rms, raw.low, raw.mid, raw.high];
                         let mut norm = [0.0f32; 4];
                         for i in 0..4 {
@@ -331,11 +370,16 @@ impl AudioSource {
                 })
                 .expect("audio thread");
         }
-        Ok(AudioSource { latest, child: Mutex::new(Some(child)), stop })
+        Ok(AudioSource { latest, bands, child: Mutex::new(Some(child)), stop })
     }
 
     pub fn levels(&self) -> AudioLevels {
         *self.latest.lock()
+    }
+
+    /// The latest spectrum, [`SPECTRUM_BANDS`] levels 0-1, bass first.
+    pub fn bands(&self) -> Vec<f32> {
+        self.bands.lock().clone()
     }
 }
 
@@ -415,6 +459,35 @@ pub fn analyse(samples: &[f32]) -> AudioLevels {
         (a..b).map(|k| (re[k] * re[k] + im[k] * im[k]).sqrt()).sum::<f32>() / (b - a) as f32 / n as f32 * 4.0
     };
     AudioLevels { rms, low: band(40.0, 250.0), mid: band(250.0, 2000.0), high: band(2000.0, 9000.0) }
+}
+
+/// Magnitude in [`SPECTRUM_BANDS`] log-spaced bands from 40 Hz to 10 kHz,
+/// tilted up 3 dB an octave so music (which falls off towards the treble)
+/// draws a fairly level picture.
+pub fn spectrum(samples: &[f32]) -> Vec<f32> {
+    let n = if samples.len().is_power_of_two() { samples.len() } else { samples.len().next_power_of_two() / 2 };
+    if n < 2 {
+        return vec![0.0; SPECTRUM_BANDS];
+    }
+    let mut re: Vec<f32> = samples[..n]
+        .iter()
+        .enumerate()
+        .map(|(i, x)| x * (0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / n as f32).cos()))
+        .collect();
+    let mut im = vec![0.0f32; n];
+    fft(&mut re, &mut im);
+    let bin_hz = RATE as f32 / n as f32;
+    let (lo, hi) = (40.0f32, 10_000.0f32);
+    (0..SPECTRUM_BANDS)
+        .map(|b| {
+            let f0 = lo * (hi / lo).powf(b as f32 / SPECTRUM_BANDS as f32);
+            let f1 = lo * (hi / lo).powf((b + 1) as f32 / SPECTRUM_BANDS as f32);
+            let a = ((f0 / bin_hz).floor() as usize).max(1);
+            let z = ((f1 / bin_hz).ceil() as usize).clamp(a + 1, n / 2);
+            let peak = (a..z).map(|k| (re[k] * re[k] + im[k] * im[k]).sqrt()).fold(0.0f32, f32::max);
+            peak / n as f32 * 4.0 * ((f0 * f1).sqrt() / 100.0).sqrt()
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -574,7 +647,7 @@ impl LightSync {
                     (rgb, luminance(rgb))
                 }
                 // Needs a key map; only the animator runs it.
-                SoftwareEffect::EchoPress { .. } => continue,
+                SoftwareEffect::EchoPress { .. } | SoftwareEffect::SoundWave { .. } => continue,
             };
             let changed = match sent.get(&key) {
                 Some((last, at)) => distance(*last, rgb) >= 4 || now.duration_since(*at) > Duration::from_secs(2),
@@ -756,6 +829,19 @@ mod tests {
         let treble: Vec<f32> = (0..n).map(|i| (2.0 * std::f32::consts::PI * 6000.0 * i as f32 / RATE as f32).sin()).collect();
         let l = analyse(&treble);
         assert!(l.high > l.low * 5.0, "6 kHz lands in the high band: {l:?}");
+    }
+
+    #[test]
+    fn spectrum_puts_a_tone_in_its_band() {
+        let tone = |hz: f32| -> Vec<f32> {
+            (0..CHUNK).map(|i| (2.0 * std::f32::consts::PI * hz * i as f32 / RATE as f32).sin() * 0.5).collect()
+        };
+        let loudest = |s: Vec<f32>| s.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap().0;
+        let bass = loudest(spectrum(&tone(80.0)));
+        let treble = loudest(spectrum(&tone(6000.0)));
+        assert!(bass < 6, "80 Hz landed in band {bass}");
+        assert!(treble > 18, "6 kHz landed in band {treble}");
+        assert!(spectrum(&vec![0.0; CHUNK]).iter().all(|v| *v == 0.0));
     }
 
     #[test]

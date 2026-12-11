@@ -186,7 +186,7 @@ export interface FeatureInfo {
 
 export type LightEffectName =
   | "off" | "fixed" | "breathing" | "cycle" | "wave" | "ripple" | "freestyle" | "animation" | "commands" | "screen" | "audio"
-  | "starlight" | "echo";
+  | "starlight" | "echo" | "soundwave";
 
 /** One animation frame: per-key colours by LED id, and how long it shows. */
 export interface AnimationFrame {
@@ -244,7 +244,20 @@ export type SoftwareEffect =
   | { kind: "audio"; low: string; mid: string; high: string; sensitivity: number; brightness: number }
   /** `leds` set: a per-key keyboard, played key by key; empty: zone by zone. */
   | { kind: "starlight"; star: string; sky: string; count: number; speedMs: number; leds?: number[] }
-  | { kind: "echoPress"; echo: string; rest: string; speedMs: number; leds?: number[] };
+  | { kind: "echoPress"; echo: string; rest: string; speedMs: number; leds?: number[] }
+  /**
+   * The music's spectrum across the keys, bass on the left. `xy` is each
+   * LED's key centre, 0-1 across and down the keyboard, in `leds` order.
+   */
+  | {
+      kind: "soundWave";
+      color: string;
+      background: string;
+      sensitivity: number;
+      style: "bars" | "mirror";
+      leds?: number[];
+      xy?: [number, number][];
+    };
 
 export interface LightSyncStatus {
   activeZones: number;

@@ -276,6 +276,40 @@ fn run_echo(
     run.store(false, Ordering::SeqCst);
 }
 
+/// Sound Wave: the music's spectrum across the keys, from the same `parec`
+/// capture the audio visualizer uses.
+#[allow(clippy::too_many_arguments)]
+fn run_sound_wave(
+    app: &tauri::AppHandle,
+    leds: &[u8],
+    xy: &[[f32; 2]],
+    color: &str,
+    background: &str,
+    sensitivity: u8,
+    mirror: bool,
+    paint: &mut Painter,
+    alive: &dyn Fn() -> bool,
+) {
+    let hex = crate::lightsync::parse_hex;
+    let (color, background) = (hex(color), hex(background));
+    // 0 % halves the levels, 50 % shows them as captured, 100 % doubles them.
+    let gain = 0.5 + sensitivity.min(100) as f32 / 66.0;
+    paint.show(lightfx::sound_wave(&[], leds, xy, color, background, mirror, gain).into_iter().collect());
+    let source = match crate::lightsync::AudioSource::start() {
+        Ok(s) => s,
+        Err(e) => {
+            let sync = app.state::<Arc<crate::lightsync::LightSync>>();
+            *sync.last_error.lock() = Some(e.to_string());
+            return;
+        }
+    };
+    while alive() {
+        let bands = source.bands();
+        paint.show(lightfx::sound_wave(&bands, leds, xy, color, background, mirror, gain).into_iter().collect());
+        std::thread::sleep(STEP);
+    }
+}
+
 /// One running show per device; starting another stops the last.
 #[derive(Default)]
 pub struct Animator {
@@ -314,6 +348,10 @@ impl Animator {
                     }
                     Show::Software(SoftwareEffect::EchoPress { echo, rest, speed_ms, leds }, input) => {
                         run_echo(&app, leds, echo, rest, *speed_ms, input, &mut paint, &alive)
+                    }
+                    Show::Software(SoftwareEffect::SoundWave { color, background, sensitivity, style, leds, xy }, _) => {
+                        let mirror = style == "mirror";
+                        run_sound_wave(&app, leds, xy, color, background, *sensitivity, mirror, &mut paint, &alive)
                     }
                     Show::Software(..) => {}
                 }

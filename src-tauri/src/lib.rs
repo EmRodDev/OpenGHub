@@ -1024,7 +1024,7 @@ fn animator_show(dp: &profiles::DeviceProfile, name: &str) -> Option<animation::
     for l in dp.lighting_zones.values() {
         match l.effect.as_str() {
             "animation" => return dp.animation.clone().map(animation::Show::Frames),
-            "starlight" | "echo" => {
+            "starlight" | "echo" | "soundwave" => {
                 if let Some(fx) = l.software.clone().filter(|fx| fx.is_per_key()) {
                     return Some(animation::Show::Software(fx, input));
                 }
