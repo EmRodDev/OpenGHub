@@ -12,7 +12,9 @@ pub mod firmware;
 pub mod gamemode;
 pub mod games;
 pub mod ghub_settings;
+pub mod hidkeys;
 pub mod keymap;
+pub mod lightfx;
 pub mod lightsync;
 pub mod permissions;
 pub mod remap;
@@ -989,9 +991,10 @@ pub fn apply_lighting_profiles(app: &tauri::AppHandle) {
             animator.stop(&snap.id);
             continue;
         };
-        // Keyboard animations are played by OpenGHub, frame by frame.
-        match (&dp.animation, dp.lighting_zones.values().any(|l| l.effect == "animation")) {
-            (Some(anim), true) if snap.online => animator.play(app.clone(), &snap.id, anim.clone()),
+        // Keyboard animations, per-key Starlight, Echo Press and Sound wave
+        // are played by OpenGHub, frame by frame.
+        match animator_show(dp, &snap.name) {
+            Some(show) if snap.online => animator.play(app.clone(), &snap.id, show),
             _ => animator.stop(&snap.id),
         }
         // Each profile carries its own lighting, as in G HUB: firmware effects
@@ -1001,13 +1004,32 @@ pub fn apply_lighting_profiles(app: &tauri::AppHandle) {
         }
         for (zone, settings) in &dp.lighting_zones {
             if let (Ok(z), Some(fx)) = (zone.parse::<u8>(), settings.software.clone()) {
-                if settings.effect == "screen" || settings.effect == "audio" {
+                if matches!(settings.effect.as_str(), "screen" | "audio" | "starlight") {
                     table.insert((snap.id.clone(), z), fx);
                 }
             }
         }
     }
     sync.set_effects(table);
+}
+
+/// What the animator should play for a device profile, if anything: an
+/// animation, or a Starlight / Echo Press / Sound wave with a per-key LED
+/// list. `name` is the device's name, whose first word finds its input nodes.
+fn animator_show(dp: &profiles::DeviceProfile, name: &str) -> Option<animation::Show> {
+    let input = name.split_whitespace().next().unwrap_or(name).to_string();
+    for l in dp.lighting_zones.values() {
+        match l.effect.as_str() {
+            "animation" => return dp.animation.clone().map(animation::Show::Frames),
+            "starlight" | "echo" | "soundwave" => {
+                if let Some(fx) = l.software.clone().filter(|fx| fx.is_per_key()) {
+                    return Some(animation::Show::Software(fx, input));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// G HUB's low-battery mode: below the threshold the lighting is dimmed to
@@ -1074,8 +1096,8 @@ fn write_profile_lighting(app: &tauri::AppHandle, device_id: &str, cap: Option<u
     let Some(dp) = cfg.profiles.iter().find(|p| p.id == cfg.active_profile).and_then(|p| p.devices.get(device_id)) else {
         return;
     };
-    // The animator owns the keys while an animation runs.
-    if dp.lighting_zones.values().any(|l| l.effect == "animation") {
+    // The animator owns the keys while it plays.
+    if animator_show(dp, "").is_some() {
         return;
     }
     // G HUB's Command Lighting: the game's command keys in their group colours.

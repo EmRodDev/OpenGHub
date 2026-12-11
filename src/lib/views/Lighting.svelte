@@ -67,12 +67,32 @@
     commands: "Command lighting",
     screen: "Screen sampler",
     audio: "Audio visualizer",
+    starlight: "Starlight",
+    echo: "Echo press",
+    soundwave: "Sound wave",
   };
 
-  /** Effects OpenGHub runs itself, streaming colours to the zone. */
-  const SOFTWARE: LightEffectName[] = ["screen", "audio"];
+  /** Effects OpenGHub runs itself, streaming colours to the zone or the keys. */
+  const SOFTWARE: LightEffectName[] = ["screen", "audio", "soundwave", "starlight", "echo"];
   const SCREEN_DEFAULT: SoftwareEffect = { kind: "screen", region: { x: 0, y: 0, w: 1, h: 1 }, brightness: 100 };
   const AUDIO_DEFAULT: SoftwareEffect = { kind: "audio", low: "#ff2d2d", mid: "#00b8fc", high: "#ffffff", sensitivity: 60, brightness: 100 };
+  const STARLIGHT_DEFAULT: SoftwareEffect = { kind: "starlight", star: "#ffffff", sky: "#0b1d4a", count: 50, speedMs: 1000 };
+  const ECHO_DEFAULT: SoftwareEffect = { kind: "echoPress", echo: "#ffffff", rest: "#00b5e2", speedMs: 2000 };
+  const SOUNDWAVE_DEFAULT: SoftwareEffect = { kind: "soundWave", color: "#00b5e2", background: "#000000", sensitivity: 50, style: "bars" };
+  const SOFTWARE_DEFAULT: Partial<Record<LightEffectName, SoftwareEffect>> = {
+    screen: SCREEN_DEFAULT,
+    audio: AUDIO_DEFAULT,
+    starlight: STARLIGHT_DEFAULT,
+    echo: ECHO_DEFAULT,
+    soundwave: SOUNDWAVE_DEFAULT,
+  };
+
+  /** A zone's software parameters, with defaults for its effect. */
+  function softwareFor(s: LightingSettings): SoftwareEffect | null {
+    const fallback = SOFTWARE_DEFAULT[s.effect];
+    if (!fallback) return null;
+    return s.software?.kind === fallback.kind ? s.software : fallback;
+  }
   let syncStatus = $state<{ activeZones: number; error: string | null; screenAuthorised: boolean } | null>(null);
 
   /** On-board memory mode refuses live colours, so software effects need host mode. */
@@ -128,8 +148,33 @@
       .filter((name, i, all) => all.indexOf(name) === i),
     ...(keyMap ? (["freestyle", "animation"] as LightEffectName[]) : []),
     ...(keyMap && configStore.active?.applicationId ? (["commands"] as LightEffectName[]) : []),
-    ...SOFTWARE,
+    // Echo press lights the pressed key and Sound wave draws across the
+    // keys, so both need a key map.
+    ...SOFTWARE.filter((e) => (e !== "echo" && e !== "soundwave") || keyMap),
   ]);
+
+  /** LED ids of the drawn keyboard. */
+  const keyLeds = $derived(new Set((keyMap?.keys ?? []).flatMap((k) => (k.led !== undefined ? [k.led] : []))));
+
+  /** Each LED's key centre, 0-1 across and down the drawn keyboard, for Sound wave. */
+  function ledPositions(leds: number[]): [number, number][] {
+    const keys = keyMap?.keys ?? [];
+    const centre = new Map(keys.flatMap((k) => (k.led !== undefined ? [[k.led, [k.x + k.w / 2, k.y + k.h / 2]] as const] : [])));
+    const xs = [...centre.values()].map(([x]) => x);
+    const ys = [...centre.values()].map(([, y]) => y);
+    const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+    const norm = (v: number, a: number, b: number) => (b > a ? (v - a) / (b - a) : 0);
+    return leds.map((led) => {
+      const [x, y] = centre.get(led) ?? [x0, y1];
+      return [norm(x, x0, x1), norm(y, y0, y1)];
+    });
+  }
+
+  /** Effects that take the whole keyboard rather than one zone. */
+  function isWide(e: LightEffectName): boolean {
+    return e === "freestyle" || e === "animation" || e === "commands" || (!!keyMap && (e === "starlight" || e === "echo" || e === "soundwave"));
+  }
+
 
   // -- Freestyle: a colour per key ---------------------------------------------------
 
@@ -274,17 +319,16 @@
 
   /** Freestyle is keyboard-wide: choosing it, or leaving it, moves every zone. */
   function setEffect(effect: LightEffectName) {
-    const wide = (e: LightEffectName) => e === "freestyle" || e === "animation" || e === "commands";
-    const wasWide = wide(current.effect);
+    const wasWide = isWide(current.effect);
     // A rate left over from another effect is far past the ripple's range,
     // which the keyboard would clamp to its slowest; start at G HUB's 20 ms.
     const fitRate = (l: LightingSettings) =>
       effect === "ripple" && (l.rateMs < 2 || l.rateMs > 200) ? { rateMs: RIPPLE_DEFAULT_MS } : {};
-    if (wide(effect) || wasWide) {
+    if (isWide(effect) || wasWide) {
       byZone = Object.fromEntries(Object.entries(byZone).map(([z, l]) => [z, { ...l, effect, ...fitRate(l) }]));
-      if (!wide(effect)) {
-        // Reapplying the profile stops the animation OpenGHub was playing on
-        // the keys; then every zone gets the new effect, not only the one in view.
+      if (!isWide(effect)) {
+        // Reapplying the profile stops whatever OpenGHub was playing on the
+        // keys; then every zone gets the new effect, not only the one in view.
         void persist()
           .then(() => api.reapplyLighting())
           .then(() => Promise.all(zones.map((z) => apply(z.index))))
@@ -298,11 +342,7 @@
   }
 
   /** The active zone's software parameters, with defaults for its kind. */
-  const software = $derived.by<SoftwareEffect | null>(() => {
-    if (current.effect === "screen") return current.software?.kind === "screen" ? current.software : SCREEN_DEFAULT;
-    if (current.effect === "audio") return current.software?.kind === "audio" ? current.software : AUDIO_DEFAULT;
-    return null;
-  });
+  const software = $derived(softwareFor(current));
 
   // Poll the engine status while a software effect is shown, so a refused
   // screen share or a missing helper is visible where the effect was chosen.
@@ -414,10 +454,20 @@
         await persist();
         return;
       }
-      if (SOFTWARE.includes(settings.effect)) {
-        const fx = settings.software && settings.software.kind === settings.effect
-          ? settings.software
-          : settings.effect === "screen" ? SCREEN_DEFAULT : AUDIO_DEFAULT;
+      let fx = softwareFor(settings);
+      if (fx) {
+        if (fx.kind === "starlight" || fx.kind === "echoPress" || fx.kind === "soundWave") {
+          // On a drawn keyboard these run key by key, keyboard-wide.
+          const leds = keyMap ? [...keyLeds].sort((a, b) => a - b) : [];
+          fx = fx.kind === "soundWave" ? { ...fx, leds, xy: ledPositions(leds) } : { ...fx, leds };
+          if (keyMap) {
+            const wideFx = fx;
+            byZone = Object.fromEntries(Object.entries(byZone).map(([z, l]) => [z, { ...l, software: wideFx }]));
+            await persist();
+            await api.reapplyLighting();
+            return;
+          }
+        }
         // Keep the stored parameters in step with what runs.
         if (settings.software !== fx) {
           byZone = { ...byZone, [String(zoneIndex)]: { ...settings, software: fx } };
@@ -760,6 +810,143 @@
           oninput={(v) => update({ software: { ...software, brightness: v }, brightness: v })}
           onchange={() => apply(activeZone)}
         />
+      {:else if software?.kind === "starlight"}
+        <div class="field">
+          <span class="label">Colours</span>
+          <div class="bands">
+            <label class="band">
+              <input
+                type="color"
+                value={software.star}
+                onchange={(e) => {
+                  update({ software: { ...software, star: e.currentTarget.value } });
+                  apply(activeZone);
+                }}
+              />
+              <span>Stars</span>
+            </label>
+            <label class="band">
+              <input
+                type="color"
+                value={software.sky}
+                onchange={(e) => {
+                  update({ software: { ...software, sky: e.currentTarget.value } });
+                  apply(activeZone);
+                }}
+              />
+              <span>Sky</span>
+            </label>
+          </div>
+        </div>
+        <Slider
+          value={software.count}
+          min={5}
+          max={100}
+          label="Star count"
+          suffix="%"
+          oninput={(v) => update({ software: { ...software, count: v } })}
+          onchange={() => apply(activeZone)}
+        />
+        <Slider
+          value={software.speedMs}
+          min={100}
+          max={10000}
+          step={100}
+          label="Speed"
+          suffix="ms"
+          oninput={(v) => update({ software: { ...software, speedMs: v } })}
+          onchange={() => apply(activeZone)}
+        />
+      {:else if software?.kind === "echoPress"}
+        <div class="field">
+          <span class="label">Colours</span>
+          <div class="bands">
+            <label class="band">
+              <input
+                type="color"
+                value={software.echo}
+                onchange={(e) => {
+                  update({ software: { ...software, echo: e.currentTarget.value } });
+                  apply(activeZone);
+                }}
+              />
+              <span>Echo</span>
+            </label>
+            <label class="band">
+              <input
+                type="color"
+                value={software.rest}
+                onchange={(e) => {
+                  update({ software: { ...software, rest: e.currentTarget.value } });
+                  apply(activeZone);
+                }}
+              />
+              <span>Background</span>
+            </label>
+          </div>
+        </div>
+        <Slider
+          value={software.speedMs}
+          min={1000}
+          max={10000}
+          step={100}
+          label="Fade time"
+          suffix="ms"
+          oninput={(v) => update({ software: { ...software, speedMs: v } })}
+          onchange={() => apply(activeZone)}
+        />
+      {:else if software?.kind === "soundWave"}
+        <div class="field">
+          <span class="label">Colours</span>
+          <div class="bands">
+            <label class="band">
+              <input
+                type="color"
+                value={software.color}
+                onchange={(e) => {
+                  update({ software: { ...software, color: e.currentTarget.value } });
+                  apply(activeZone);
+                }}
+              />
+              <span>Spectrum</span>
+            </label>
+            <label class="band">
+              <input
+                type="color"
+                value={software.background}
+                onchange={(e) => {
+                  update({ software: { ...software, background: e.currentTarget.value } });
+                  apply(activeZone);
+                }}
+              />
+              <span>Background</span>
+            </label>
+          </div>
+        </div>
+        <div class="field">
+          <span class="label">Style</span>
+          <div class="select">
+            <select
+              value={software.style}
+              onchange={(e) => {
+                update({ software: { ...software, style: e.currentTarget.value as "bars" | "mirror" } });
+                apply(activeZone);
+              }}
+            >
+              <option value="bars">Bars from the bottom</option>
+              <option value="mirror">Mirrored from the middle</option>
+            </select>
+          </div>
+        </div>
+        <Slider
+          value={software.sensitivity}
+          min={0}
+          max={100}
+          label="Sensitivity"
+          suffix="%"
+          oninput={(v) => update({ software: { ...software, sensitivity: v } })}
+          onchange={() => apply(activeZone)}
+        />
       {/if}
 
       {#if software && device.onboardMode}
@@ -781,6 +968,12 @@
             {syncStatus?.screenAuthorised
               ? "Sampling your screen through the desktop portal."
               : "Your desktop will ask once which screen to share."}
+          {:else if software.kind === "starlight"}
+            {keyMap ? "OpenGHub twinkles the keys while it runs." : "OpenGHub twinkles each lighting zone while it runs."}
+          {:else if software.kind === "soundWave"}
+            The keyboard shows the spectrum of what is playing on the default output, bass on the left.
+          {:else if software.kind === "echoPress"}
+            Keys light up as you press them. OpenGHub reads the presses from the keyboard's own HID interface.
           {:else}
             Listening to what is playing on the default output.
           {/if}

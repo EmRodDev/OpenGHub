@@ -117,6 +117,29 @@ numbering OpenRGB documents. `src/lib/keyboards/g915.ts` is OpenGHub's own drawn
 
 Every profile's lighting is written on profile switch, not only its software effects.
 
+## Starlight, Echo Press and Sound wave
+
+Three more software effects. On a drawn keyboard they run key by key in `animation.rs`, like
+an animation. The maths, free of device code, is in `lightfx.rs`.
+
+- **Starlight** (G HUB's, with its ranges: star and sky colours, star count 5–100, speed
+  100–10000 ms). Random keys twinkle from the sky colour to the star colour and back. On a
+  device without a drawn map, each lighting zone twinkles on its own, streamed like the
+  screen sampler.
+- **Echo Press** (G HUB's: echo and background colours, fade 1000–10000 ms). A pressed key
+  flashes and fades back. The presses come from the keyboard's own HID interface
+  (`hidkeys.rs`): the report descriptor is parsed for its keyboard fields, so N-key bitmaps and
+  the boot array both work. hidraw gets every report even while another program (Steam, a
+  remapper, a VM) holds an `EVIOCGRAB` on the evdev nodes, and OpenGHub's udev rule already
+  opens it, so no `input` group is needed. Keyboards behind a receiver have no hidraw node of
+  their own name and fall back to the evdev nodes.
+- **Sound wave** (OpenGHub's own): the spectrum of what is playing, like a media player's
+  visualiser. Each column of keys is a frequency band, bass on the left. The bars rise from
+  the bottom row, or out from the middle with *Mirrored*, in one colour over a background (black
+  by default). It shares the audio visualizer's `parec` capture, split into 24 log-spaced bands
+  from 40 Hz to 10 kHz under one shared gain, so the spectrum keeps its shape. The UI sends each
+  LED's key centre from the drawn map, so any drawn keyboard can show it.
+
 ## Where G HUB's artwork really comes from
 
 Reverse-engineered from a G HUB 39.1 `C:\ProgramData\LGHUB` tree, a Wireshark capture of a
