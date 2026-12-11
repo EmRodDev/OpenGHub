@@ -1,4 +1,5 @@
-//! Software lighting effects — G HUB's Screen Sampler and Audio Visualizer.
+//! Software lighting effects — G HUB's Screen Sampler, Audio Visualizer and,
+//! on zonal devices, Starlight.
 //!
 //! Firmware effects (fixed, breathing, cycle) run on the device. These two
 //! run here: a source produces colours ~20 times a second and each is pushed
@@ -51,6 +52,38 @@ pub enum SoftwareEffect {
     /// Colour follows the music: `low`/`mid`/`high` are `#rrggbb`, blended by
     /// band energy; `sensitivity` 0-100 scales the input.
     Audio { low: String, mid: String, high: String, sensitivity: u8, brightness: u8 },
+    /// G HUB's Starlight: keys (or, on a zonal device, the zones) twinkle from
+    /// `sky` to `star` and back over `speed_ms`; `count` 5-100 sets how many.
+    /// `leds` lists a per-key keyboard's LEDs, which the animator then plays.
+    #[serde(rename_all = "camelCase")]
+    Starlight {
+        star: String,
+        sky: String,
+        count: u8,
+        speed_ms: u32,
+        #[serde(default)]
+        leds: Vec<u8>,
+    },
+    /// G HUB's Echo Press: a pressed key flashes `echo` and fades back to
+    /// `rest` over `speed_ms`. Per-key keyboards only (needs `leds`).
+    #[serde(rename_all = "camelCase")]
+    EchoPress {
+        echo: String,
+        rest: String,
+        speed_ms: u32,
+        #[serde(default)]
+        leds: Vec<u8>,
+    },
+}
+
+impl SoftwareEffect {
+    /// Whether the per-key animator plays this rather than the zone streamer.
+    pub fn is_per_key(&self) -> bool {
+        match self {
+            SoftwareEffect::Starlight { leds, .. } | SoftwareEffect::EchoPress { leds, .. } => !leds.is_empty(),
+            _ => false,
+        }
+    }
 }
 
 /// Thumbnail size the screen helper produces.
@@ -402,6 +435,9 @@ pub struct LightSync {
     pub last_error: Mutex<Option<String>>,
     /// Last RPM-LED mask sent per wheel.
     wheel_masks: Mutex<HashMap<String, u8>>,
+    /// Starlight state per zone, with the effect it was built for.
+    stars: Mutex<HashMap<ZoneKey, (SoftwareEffect, crate::lightfx::Starlight)>>,
+    epoch: Instant,
 }
 
 impl Default for LightSync {
@@ -420,11 +456,15 @@ impl LightSync {
             restore_token: Mutex::new(None),
             last_error: Mutex::new(None),
             wheel_masks: Mutex::new(HashMap::new()),
+            stars: Mutex::new(HashMap::new()),
+            epoch: Instant::now(),
         }
     }
 
     /// Replaces the whole effect table (what the active profile asks for).
     pub fn set_effects(&self, effects: HashMap<ZoneKey, SoftwareEffect>) {
+        // The per-key ones belong to the animator.
+        let effects = effects.into_iter().filter(|(_, fx)| !fx.is_per_key()).collect();
         *self.effects.lock() = effects;
         self.sent.lock().clear();
         self.wheel_masks.lock().clear();
@@ -432,7 +472,7 @@ impl LightSync {
 
     pub fn set_zone(&self, key: ZoneKey, effect: Option<SoftwareEffect>) {
         let mut e = self.effects.lock();
-        match effect {
+        match effect.filter(|fx| !fx.is_per_key()) {
             Some(fx) => {
                 e.insert(key.clone(), fx);
             }
@@ -510,6 +550,9 @@ impl LightSync {
         let mut out = Vec::new();
         let mut sent = self.sent.lock();
         let now = Instant::now();
+        let now_ms = now.duration_since(self.epoch).as_millis() as u64;
+        let mut stars = self.stars.lock();
+        stars.retain(|k, _| effects.contains_key(k));
         for (key, fx) in effects {
             let (rgb, level) = match &fx {
                 SoftwareEffect::Screen { region, brightness } => {
@@ -521,6 +564,17 @@ impl LightSync {
                     let Some(l) = levels else { continue };
                     (scale(audio_colour(l, low, mid, high, *sensitivity), *brightness), audio_level(l, *sensitivity))
                 }
+                SoftwareEffect::Starlight { star, sky, count, speed_ms, .. } => {
+                    // One "star" per zone: a mouse's zones twinkle on their own.
+                    let entry = stars.entry(key.clone()).or_insert_with(|| (fx.clone(), new_starlight(star, sky, *count, *speed_ms)));
+                    if entry.0 != fx {
+                        *entry = (fx.clone(), new_starlight(star, sky, *count, *speed_ms));
+                    }
+                    let rgb = entry.1.step(&[0], now_ms)[0].1;
+                    (rgb, luminance(rgb))
+                }
+                // Needs a key map; only the animator runs it.
+                SoftwareEffect::EchoPress { .. } => continue,
             };
             let changed = match sent.get(&key) {
                 Some((last, at)) => distance(*last, rgb) >= 4 || now.duration_since(*at) > Duration::from_secs(2),
@@ -553,10 +607,15 @@ impl LightSync {
 
     pub fn stop_all(&self) {
         self.effects.lock().clear();
+        self.stars.lock().clear();
         self.screen.lock().take();
         self.audio.lock().take();
         self.sent.lock().clear();
     }
+}
+
+fn new_starlight(star: &str, sky: &str, count: u8, speed_ms: u32) -> crate::lightfx::Starlight {
+    crate::lightfx::Starlight::new(parse_hex(star), parse_hex(sky), count, speed_ms, crate::lightfx::Rng::seeded_from_clock())
 }
 
 fn scale(rgb: [u8; 3], brightness: u8) -> [u8; 3] {

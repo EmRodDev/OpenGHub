@@ -1695,6 +1695,23 @@ pub async fn import_ghub_program_data(path: String) -> Result<crate::depot::Impo
     .map_err(|e| Error::other(e.to_string()))?
 }
 
+/// Imports G HUB's built-in lighting effects (Verticool, Ocean Wave, …) from
+/// a G HUB folder: Program Files `LGHUB`, ProgramData `LGHUB`, or the
+/// `data/lighting` folder itself.
+#[tauri::command]
+pub async fn import_ghub_lighting(path: String) -> Result<crate::ghub_effects::EffectLibrary> {
+    tauri::async_runtime::spawn_blocking(move || crate::ghub_effects::import(std::path::Path::new(&path)))
+        .await
+        .map_err(|e| Error::other(e.to_string()))?
+        .map_err(|e| Error::other(e.to_string()))
+}
+
+/// The imported G HUB lighting effects, if any.
+#[tauri::command]
+pub async fn get_ghub_lighting() -> Result<Option<crate::ghub_effects::EffectLibrary>> {
+    Ok(tauri::async_runtime::spawn_blocking(crate::ghub_effects::load).await.ok().flatten())
+}
+
 /// Downloads a connected device's depot from Logitech's CDN — what G HUB does
 /// on first sight of a device — and imports it. Needs a cached depository.
 #[tauri::command]

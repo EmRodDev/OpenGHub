@@ -80,6 +80,77 @@ numbering OpenRGB documents. `src/lib/keyboards/g915.ts` is OpenGHub's own drawn
 
 Every profile's lighting is written on profile switch, not only its software effects.
 
+## G HUB's own effects
+
+G HUB keeps its effect list as data, in `data/lighting/` of a Program Files install and in the
+`core` depot under ProgramData (`depots/<build>/core/LGHUB/data/lighting`):
+
+- `effect_prefabs.json` lists all 50 effects of G HUB build 894860, each with a `type` and the
+  device classes it supports (`KEYBOARD_RGB_PER_KEY`, `MOUSE_RGB_ZONAL`, …).
+- The `KEYFRAME` ones point at `effects/<name>.json`. Each has a `direction` (`CYCLE`, `BOUNCE`,
+  `RANDOM`), a `speed` in ms, and frames. A frame has a `length`, a `curveType`, and colours by
+  slot and code. Slots are `PERKEY_KEYBOARD` (HID usage), `PERKEY_GKEY` (G-key number),
+  `PERKEY_CONSUMER` (consumer usage: the media keys), `PERKEY_BRANDING` (logo),
+  `PERKEY_INDICATOR`, and `PERKEY_COSMETIC*` light bars.
+- Timing comes from G HUB's preview code. A frame lasts `length × speed` ms and eases into the
+  next frame on its own curve. The curves are CSS cubic-béziers (`INCIRC` =
+  `cubic-bezier(0.55, 0, 1, 0.45)`, `OUTINBACK` = `cubic-bezier(.25, 1.3, .75, -.3)`, …).
+  `NONE` holds the frame and then cuts, which is how Lightning holds the dark for 2.5 s
+  before each flash.
+
+**Settings → Import from G HUB folder** imports them with the artwork, and **LIGHTSYNC →
+Animation → Import G HUB animations** accepts a Program Files folder too. `ghub_effects.rs`
+caches the library in `~/.local/share/openghub/ghub/lighting_effects.json`. `ghub-effects.ts`
+turns an effect into an ordinary animation for the keyboard's LED ids, and it appears in the
+effect list under *G HUB animations*, with G HUB's 50–1000 ms speed slider. As with the
+artwork, nothing from Logitech is bundled.
+
+**G316 X 98** (`c36b`): only `0x8071` (zones "Primary" and "Combined", firmware effects
+`0x00 0x01 0x0a 0x15 0x16 0x17`) and `0x8081`. Its keys take G915-numbered LED ids. It also has
+a bar of 30 LEDs between the F-row and the number row, with ids 160–179 and 212–221 from left
+to right; G HUB calls it `PERKEY_COSMETIC_3`. Both were verified on the hardware.
+`keyboards/g316.ts` draws both, and the G HUB animations light all 125 LEDs. Instead of the
+classic cycle, wave and ripple it has their saturation forms, `0x15` cycle, `0x16` wave and
+`0x17` ripple (zone 0 only). G HUB calls them COLOR_CYCLE_S, COLORWAVE_S and RIPPLE_S. Their
+unions, after Solaar's table, are: cycle `[_, sat, _, _, _, _, period_hi, period_lo, intensity, _]`,
+wave the same plus `direction` at byte 9, and ripple `[r, g, b, sat, _, _, period_hi, period_lo, _, _]`.
+`write_lighting` uses the saturation form, at saturation 255, when a zone lacks the classic id,
+so the UI's Cycle / Wave / Ripple work unchanged.
+
+Zone 0 is the keys and zone 1 ("Combined") the light bar. The keyboard also lists
+*device-level* effects, set on zone `0xff` (`getInfo [0xff, i, 0]`): `0x0c 0x13 0x16 0x17
+0x18 0x19`. A USB capture of G HUB shows it sends the wave there once, not per zone:
+`setRgbClusterEffect [0xff, 2, 00 ff 00 00 00 00 13 88 64 01, 1]`. Run per zone, the keys'
+wave makes a few keys (Esc, Q, A) flash other colours, so `write_lighting` sends a wave to
+`0xff` whenever the device lists it there. Cycle is still set per zone, as G HUB does.
+G HUB takes software control with `[1, 3, 3]`. Handing control back (`[1, 0, 0]`) reverts to
+the firmware default (a centred blue/pink wave), and effect writes are then refused (error 5).
+`0x0c 0x13 0x18 0x19` are not decoded yet.
+`cargo run --example rgbeffects` dumps any 0x8071 device's effect table.
+
+Keyboard variants of the five animations cover every LED of the G915. Light bars and lock
+indicators have no per-key LED there and are dropped. G HUB has variants for per-key mice,
+headsets, microphones and lights too, and the library keeps them, but OpenGHub plays per-key
+frames on keyboards only.
+
+Two more software effects are in G HUB's list. OpenGHub runs both, with G HUB's slider ranges:
+
+- **Starlight** (`starColor`, `skyColor`, star count 5–100, speed 100–10000 ms). On a drawn
+  keyboard random keys twinkle. On any other device each zone twinkles on its own, streamed
+  like the screen sampler.
+- **Echo Press** (`echoColor`, `restColor`, fade 1000–10000 ms), keyboards only. A pressed key
+  flashes and fades back. Presses come from the keyboard's evdev node, read the same way the
+  MR recorder reads them. The udev rule does not open `/dev/input` (that would let any program
+  of the seat user read keystrokes), so you need to be in the `input` group. Without it the
+  effect explains why it is not reacting.
+
+G HUB's *signature* effects (`SMOOTH_STAR`, `SMOOTH_WAVE`, `PULSAR_POINT`, `G_3_SERIES`, `NEON`,
+`OUTER_SPACE`, `REMIND_ME_OF`, `G_TIDE`) are different. Newer keyboards such as the G316 run
+them in firmware, with two colours, a period and an intensity
+(`firmwareLightingSettings.dualColorParams` in the device depot's `defaults_override.json`).
+The HID++ effect id behind each one is in neither the data nor the frontend, so they wait for
+someone with such a keyboard to capture it.
+
 ## Where G HUB's artwork really comes from
 
 Reverse-engineered from a G HUB 39.1 `C:\ProgramData\LGHUB` tree, a Wireshark capture of a

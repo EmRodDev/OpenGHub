@@ -94,8 +94,9 @@ impl Recorder {
 
 /// Reads key events from every readable `/dev/input` node whose name
 /// contains `name` (a wired G915 exposes several), until `run` clears.
-fn spawn_readers(name: &str, run: Arc<AtomicBool>, events: Arc<Mutex<Vec<(Instant, u16, bool)>>>) {
-    let Ok(dir) = std::fs::read_dir("/sys/class/input") else { return };
+/// Returns how many it could open. Echo Press lighting uses it too.
+pub(crate) fn spawn_readers(name: &str, run: Arc<AtomicBool>, events: Arc<Mutex<Vec<(Instant, u16, bool)>>>) -> usize {
+    let Ok(dir) = std::fs::read_dir("/sys/class/input") else { return 0 };
     let mut opened = 0;
     for entry in dir.flatten() {
         let node = entry.file_name().to_string_lossy().into_owned();
@@ -119,8 +120,9 @@ fn spawn_readers(name: &str, run: Arc<AtomicBool>, events: Arc<Mutex<Vec<(Instan
         std::thread::spawn(move || read_loop(&mut file, &run, &events));
     }
     if opened == 0 {
-        log::warn!("MR: no readable /dev/input node for '{name}'");
+        log::warn!("no readable /dev/input node for '{name}'");
     }
+    opened
 }
 
 fn read_loop(file: &mut File, run: &AtomicBool, events: &Mutex<Vec<(Instant, u16, bool)>>) {

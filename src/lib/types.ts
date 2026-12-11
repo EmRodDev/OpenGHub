@@ -185,12 +185,15 @@ export interface FeatureInfo {
 }
 
 export type LightEffectName =
-  | "off" | "fixed" | "breathing" | "cycle" | "wave" | "ripple" | "freestyle" | "animation" | "commands" | "screen" | "audio";
+  | "off" | "fixed" | "breathing" | "cycle" | "wave" | "ripple" | "freestyle" | "animation" | "commands" | "screen" | "audio"
+  | "starlight" | "echo";
 
 /** One animation frame: per-key colours by LED id, and how long it shows. */
 export interface AnimationFrame {
   keys: Record<string, string>;
   durationMs: number;
+  /** G HUB curve easing this frame into the next (`LINEAR`, `NONE`, `INCIRC`, …). */
+  curve?: string | null;
 }
 
 export interface Animation {
@@ -198,6 +201,33 @@ export interface Animation {
   frames: AnimationFrame[];
   cycle: "cycle" | "reverse" | "bounce" | "random";
   transition: "none" | "fade";
+  /** Id of the G HUB effect this was imported from. */
+  source?: string | null;
+  /** G HUB speed: ms per frame-length unit. */
+  speed?: number | null;
+}
+
+/** One frame of a G HUB keyframe effect, keyed `SLOT:code`. */
+export interface GhubKeyframe {
+  length: number;
+  curve?: string | null;
+  keys: Record<string, string>;
+}
+
+/** An entry of G HUB's lighting effect library (imported from the user's G HUB). */
+export interface GhubEffect {
+  id: string;
+  name: string;
+  kind: string;
+  deviceSupport: string[];
+  default: boolean;
+  infoPath?: string | null;
+  keyframes?: { direction: string; speed: number; frames: GhubKeyframe[] } | null;
+}
+
+export interface GhubEffectLibrary {
+  source: string;
+  effects: GhubEffect[];
 }
 
 /** A screen region as fractions of the monitor. */
@@ -211,7 +241,10 @@ export interface Region {
 /** Parameters of a software effect run by the app (screen sampler / audio visualizer). */
 export type SoftwareEffect =
   | { kind: "screen"; region: Region; brightness: number }
-  | { kind: "audio"; low: string; mid: string; high: string; sensitivity: number; brightness: number };
+  | { kind: "audio"; low: string; mid: string; high: string; sensitivity: number; brightness: number }
+  /** `leds` set: a per-key keyboard, played key by key; empty: zone by zone. */
+  | { kind: "starlight"; star: string; sky: string; count: number; speedMs: number; leds?: number[] }
+  | { kind: "echoPress"; echo: string; rest: string; speedMs: number; leds?: number[] };
 
 export interface LightSyncStatus {
   activeZones: number;
@@ -548,6 +581,8 @@ export interface ImportReport {
   deviceDefinitions: number;
   imported: ImportedDevice[];
   artworkDir: string;
+  /** G HUB keyframe lighting effects imported from the core depot. */
+  lightingEffects: number;
 }
 
 export interface LightingRequest {

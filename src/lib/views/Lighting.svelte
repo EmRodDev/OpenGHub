@@ -13,13 +13,15 @@
   import RegionPicker from "$lib/components/RegionPicker.svelte";
   import Slider from "$lib/components/Slider.svelte";
   import KeyboardMap from "$lib/components/KeyboardMap.svelte";
-  import { G915_IDS, G915_KEYS, G915_SIZE, type Key } from "$lib/keyboards/g915";
+  import type { Key } from "$lib/keyboards/g915";
+  import { keyMapFor } from "$lib/keyboards";
   import { artworkIds, batteryIcon, batteryLabel } from "$lib/device-ui";
   import { artwork } from "$lib/stores/artwork.svelte";
   import { configStore } from "$lib/stores/config.svelte";
   import { deviceStore } from "$lib/stores/devices.svelte";
   import { ui } from "$lib/stores/ui.svelte";
-  import type { Animation, Device, LightEffectName, LightingSettings, SoftwareEffect, ZoneInfo } from "$lib/types";
+  import type { Animation, Device, GhubEffectLibrary, LightEffectName, LightingSettings, SoftwareEffect, ZoneInfo } from "$lib/types";
+  import { GHUB_SPEED, keyframeEffects, toAnimation } from "$lib/ghub-effects";
   import type { ZoneSpot } from "$lib/zones";
 
   interface Props {
@@ -35,6 +37,11 @@
     0x0a: "breathing",
     0x04: "wave",
     0x0b: "ripple",
+    // Saturation forms on newer keyboards (G316 X 98); the backend picks
+    // whichever form the zone has.
+    0x15: "cycle",
+    0x16: "wave",
+    0x17: "ripple",
   };
 
   /**
@@ -62,12 +69,29 @@
     commands: "Command lighting",
     screen: "Screen sampler",
     audio: "Audio visualizer",
+    starlight: "Starlight",
+    echo: "Echo press",
   };
 
-  /** Effects OpenGHub runs itself, streaming colours to the zone. */
-  const SOFTWARE: LightEffectName[] = ["screen", "audio"];
+  /** Effects OpenGHub runs itself, streaming colours to the zone or the keys. */
+  const SOFTWARE: LightEffectName[] = ["screen", "audio", "starlight", "echo"];
   const SCREEN_DEFAULT: SoftwareEffect = { kind: "screen", region: { x: 0, y: 0, w: 1, h: 1 }, brightness: 100 };
   const AUDIO_DEFAULT: SoftwareEffect = { kind: "audio", low: "#ff2d2d", mid: "#00b8fc", high: "#ffffff", sensitivity: 60, brightness: 100 };
+  const STARLIGHT_DEFAULT: SoftwareEffect = { kind: "starlight", star: "#ffffff", sky: "#0b1d4a", count: 50, speedMs: 1000 };
+  const ECHO_DEFAULT: SoftwareEffect = { kind: "echoPress", echo: "#ffffff", rest: "#00b5e2", speedMs: 2000 };
+  const SOFTWARE_DEFAULT: Partial<Record<LightEffectName, SoftwareEffect>> = {
+    screen: SCREEN_DEFAULT,
+    audio: AUDIO_DEFAULT,
+    starlight: STARLIGHT_DEFAULT,
+    echo: ECHO_DEFAULT,
+  };
+
+  /** A zone's software parameters, with defaults for its effect. */
+  function softwareFor(s: LightingSettings): SoftwareEffect | null {
+    const fallback = SOFTWARE_DEFAULT[s.effect];
+    if (!fallback) return null;
+    return s.software?.kind === fallback.kind ? s.software : fallback;
+  }
   let syncStatus = $state<{ activeZones: number; error: string | null; screenAuthorised: boolean } | null>(null);
 
   /** On-board memory mode refuses live colours, so software effects need host mode. */
@@ -111,19 +135,27 @@
   const zoneInfo = $derived(zones.find((z) => z.index === activeZone));
   /** The drawn key map, for keyboards OpenGHub has one for. */
   const keyMap = $derived(
-    device.capabilities.perKey && artworkIds(device).some((id) => G915_IDS.includes(id))
-      ? { keys: G915_KEYS, size: G915_SIZE }
-      : null,
+    device.capabilities.perKey ? keyMapFor(artworkIds(device)) : null,
   );
   /** Only offer effects this particular zone advertises. */
   const available = $derived([
     ...(zoneInfo?.effects ?? [0x00, 0x01, 0x03, 0x0a])
       .map((id) => EFFECT_BY_ID[id])
-      .filter((name): name is LightEffectName => !!name),
+      .filter((name): name is LightEffectName => !!name)
+      .filter((name, i, all) => all.indexOf(name) === i),
     ...(keyMap ? (["freestyle", "animation"] as LightEffectName[]) : []),
     ...(keyMap && configStore.active?.applicationId ? (["commands"] as LightEffectName[]) : []),
-    ...SOFTWARE,
+    // Echo press lights the pressed key, so it needs a key map.
+    ...SOFTWARE.filter((e) => e !== "echo" || keyMap),
   ]);
+
+  /** LED ids of the drawn keyboard. */
+  const keyLeds = $derived(new Set((keyMap?.keys ?? []).flatMap((k) => (k.led !== undefined ? [k.led] : []))));
+
+  /** Effects that take the whole keyboard rather than one zone. */
+  function isWide(e: LightEffectName): boolean {
+    return e === "freestyle" || e === "animation" || e === "commands" || (!!keyMap && (e === "starlight" || e === "echo"));
+  }
 
   // -- Freestyle: a colour per key ---------------------------------------------------
 
@@ -177,10 +209,66 @@
     ),
   );
 
+  // -- G HUB's own animations, imported from the user's G HUB ------------------------
+
+  let ghubLib = $state<GhubEffectLibrary | null>(null);
+  let importingGhub = $state(false);
+  $effect(() => {
+    untrack(() => api.getGhubLighting().then((l) => (ghubLib = l)).catch(() => {}));
+  });
+  const ghubPresets = $derived(keyMap ? keyframeEffects(ghubLib, "KEYBOARD_RGB_PER_KEY") : []);
+  /** The G HUB effect the current animation came from, if it still matches one. */
+  const ghubCurrent = $derived(
+    current.effect === "animation" && animation.source ? ghubPresets.find((e) => e.id === animation.source) ?? null : null,
+  );
+  /** Frames carry their own G HUB curves, so the transition setting does not apply. */
+  const hasCurves = $derived(animation.frames.some((f) => !!f.curve));
+
+  /** Plays one of G HUB's animations, optionally at another speed. */
+  function loadGhub(id: string, speed?: number) {
+    const fx = ghubPresets.find((e) => e.id === id);
+    if (!fx) return;
+    frameIndex = 0;
+    animation = toAnimation(fx, keyLeds, speed, keyMap?.directSlots);
+    if (current.effect !== "animation") setEffect("animation");
+    else setAnimation(animation);
+  }
+
+  function chooseEffect(value: string) {
+    if (value.startsWith("ghub:")) loadGhub(value.slice(5));
+    else setEffect(value as LightEffectName);
+  }
+
+  async function importGhubLighting() {
+    let path: string | null = null;
+    try {
+      const { open } = await import("@tauri-apps/plugin-dialog");
+      const picked = await open({ directory: true, title: "Select a G HUB folder (LGHUB in Program Files or ProgramData)" });
+      path = typeof picked === "string" ? picked : null;
+    } catch {
+      ui.toast("The folder picker needs the desktop app.", "error");
+      return;
+    }
+    if (!path) return;
+    importingGhub = true;
+    try {
+      ghubLib = await api.importGhubLighting(path);
+      const n = keyframeEffects(ghubLib, "KEYBOARD_RGB_PER_KEY").length;
+      ui.toast(`Imported G HUB's lighting effects: ${n} keyboard animation${n === 1 ? "" : "s"}.`, "success", 4000);
+    } catch (e) {
+      ui.toast(api.errorMessage(e), "error", 8000);
+    } finally {
+      importingGhub = false;
+    }
+  }
+
   function setAnimation(next: Animation) {
     animation = next;
     void persist().then(() => api.reapplyLighting()).catch((e) => ui.toast(api.errorMessage(e), "error"));
   }
+
+  /** An edited G HUB animation is the user's own from then on. */
+  const custom = (a: Animation): Animation => ({ ...a, source: null, speed: null });
 
   function paintFrame(keys: Key[]) {
     const f = { ...frame, keys: { ...frame.keys } };
@@ -189,22 +277,22 @@
       if (current.color.toLowerCase() === "#000000") delete f.keys[k.led];
       else f.keys[k.led] = current.color;
     }
-    setAnimation({ ...animation, frames: animation.frames.map((x, i) => (i === frameIndex ? f : x)) });
+    setAnimation(custom({ ...animation, frames: animation.frames.map((x, i) => (i === frameIndex ? f : x)) }));
   }
 
   function addFrame() {
     // A copy of the current frame: small changes per frame are the usual way.
     const frames = [...animation.frames];
-    frames.splice(frameIndex + 1, 0, { keys: { ...frame.keys }, durationMs: frame.durationMs });
+    frames.splice(frameIndex + 1, 0, { ...frame, keys: { ...frame.keys } });
     frameIndex += 1;
-    setAnimation({ ...animation, frames });
+    setAnimation(custom({ ...animation, frames }));
   }
 
   function deleteFrame() {
     if (animation.frames.length <= 1) return;
     const frames = animation.frames.filter((_, i) => i !== frameIndex);
     frameIndex = Math.max(0, frameIndex - 1);
-    setAnimation({ ...animation, frames });
+    setAnimation(custom({ ...animation, frames }));
   }
 
   /** OpenGHub's own starting points, generated from the key map. */
@@ -233,6 +321,8 @@
     frameIndex = 0;
     setAnimation({
       name: kind === "scanner" ? "Scanner" : "Rainbow rows",
+      source: null,
+      speed: null,
       frames,
       cycle: kind === "scanner" ? "bounce" : "cycle",
       transition: kind === "scanner" ? "none" : "fade",
@@ -260,13 +350,16 @@
 
   /** Freestyle is keyboard-wide: choosing it, or leaving it, moves every zone. */
   function setEffect(effect: LightEffectName) {
-    const wide = (e: LightEffectName) => e === "freestyle" || e === "animation" || e === "commands";
-    const wasWide = wide(current.effect);
-    if (wide(effect) || wasWide) {
+    const wasWide = isWide(current.effect);
+    if (isWide(effect) || wasWide) {
       byZone = Object.fromEntries(Object.entries(byZone).map(([z, l]) => [z, { ...l, effect }]));
-      if (!wide(effect)) {
-        // Every zone gets the new effect, not only the one in view.
-        void Promise.all(zones.map((z) => apply(z.index)));
+      if (!isWide(effect)) {
+        // Reapplying the profile stops whatever OpenGHub was playing on the
+        // keys; then every zone gets the new effect, not only the one in view.
+        void persist()
+          .then(() => api.reapplyLighting())
+          .then(() => Promise.all(zones.map((z) => apply(z.index))))
+          .catch((e) => ui.toast(api.errorMessage(e), "error"));
         return;
       }
     } else {
@@ -276,11 +369,7 @@
   }
 
   /** The active zone's software parameters, with defaults for its kind. */
-  const software = $derived.by<SoftwareEffect | null>(() => {
-    if (current.effect === "screen") return current.software?.kind === "screen" ? current.software : SCREEN_DEFAULT;
-    if (current.effect === "audio") return current.software?.kind === "audio" ? current.software : AUDIO_DEFAULT;
-    return null;
-  });
+  const software = $derived(softwareFor(current));
 
   // Poll the engine status while a software effect is shown, so a refused
   // screen share or a missing helper is visible where the effect was chosen.
@@ -392,10 +481,19 @@
         await persist();
         return;
       }
-      if (SOFTWARE.includes(settings.effect)) {
-        const fx = settings.software && settings.software.kind === settings.effect
-          ? settings.software
-          : settings.effect === "screen" ? SCREEN_DEFAULT : AUDIO_DEFAULT;
+      let fx = softwareFor(settings);
+      if (fx) {
+        if (fx.kind === "starlight" || fx.kind === "echoPress") {
+          // On a drawn keyboard these run key by key, keyboard-wide.
+          fx = { ...fx, leds: keyMap ? [...keyLeds].sort((a, b) => a - b) : [] };
+          if (keyMap) {
+            const wideFx = fx;
+            byZone = Object.fromEntries(Object.entries(byZone).map(([z, l]) => [z, { ...l, software: wideFx }]));
+            await persist();
+            await api.reapplyLighting();
+            return;
+          }
+        }
         // Keep the stored parameters in step with what runs.
         if (settings.software !== fx) {
           byZone = { ...byZone, [String(zoneIndex)]: { ...settings, software: fx } };
@@ -577,27 +675,61 @@
         <span class="label">Effect</span>
         <div class="select">
           <select
-            value={current.effect}
-            onchange={(e) => setEffect(e.currentTarget.value as LightEffectName)}
+            value={ghubCurrent ? `ghub:${ghubCurrent.id}` : current.effect}
+            onchange={(e) => chooseEffect(e.currentTarget.value)}
           >
             {#each available as name (name)}
               <option value={name}>{EFFECT_LABEL[name]}</option>
             {/each}
+            {#if ghubPresets.length}
+              <optgroup label="G HUB animations">
+                {#each ghubPresets as fx (fx.id)}
+                  <option value="ghub:{fx.id}">{fx.name}</option>
+                {/each}
+              </optgroup>
+            {/if}
           </select>
         </div>
       </div>
 
-      {#if current.effect === "animation"}
+      {#if current.effect === "animation" && keyMap && !ghubPresets.length}
+        <div class="ghub-import">
+          <p class="hint">
+            G HUB's own animations — Verticool, Contrastic, Ocean Wave, Lightning, Red White and
+            Blue — can be imported from a G HUB installation's <code>LGHUB</code> folder.
+          </p>
+          <button class="link" onclick={importGhubLighting} disabled={importingGhub}>
+            {importingGhub ? "Importing…" : "Import G HUB animations"}
+          </button>
+        </div>
+      {/if}
+
+      {#if current.effect === "animation" && ghubCurrent}
+        <!-- G HUB's speed: milliseconds per step of the effect's timeline. -->
+        <Slider
+          value={animation.speed ?? ghubCurrent.keyframes?.speed ?? 100}
+          min={GHUB_SPEED.min}
+          max={GHUB_SPEED.max}
+          step={10}
+          label="Speed"
+          suffix="ms"
+          oninput={(v) => (animation = { ...animation, speed: v })}
+          onchange={(v) => loadGhub(ghubCurrent.id, v)}
+        />
+      {:else if current.effect === "animation"}
         <Slider
           value={frame?.durationMs ?? 300}
           min={50}
-          max={1000}
+          max={Math.max(1000, frame?.durationMs ?? 0)}
           step={10}
           label="Frame {frameIndex + 1} length"
           suffix="ms"
           oninput={(v) => (animation = { ...animation, frames: animation.frames.map((x, i) => (i === frameIndex ? { ...x, durationMs: v } : x)) })}
-          onchange={() => setAnimation(animation)}
+          onchange={() => setAnimation(custom(animation))}
         />
+      {/if}
+
+      {#if current.effect === "animation"}
         <div class="field">
           <span class="label">Cycle</span>
           <div class="select">
@@ -609,15 +741,19 @@
             </select>
           </div>
         </div>
-        <div class="field">
-          <span class="label">Transition</span>
-          <div class="select">
-            <select value={animation.transition} onchange={(e) => setAnimation({ ...animation, transition: e.currentTarget.value as Animation["transition"] })}>
-              <option value="fade">Fade</option>
-              <option value="none">None</option>
-            </select>
+        {#if hasCurves}
+          <p class="hint">Each frame eases into the next on its own curve, as in G HUB.</p>
+        {:else}
+          <div class="field">
+            <span class="label">Transition</span>
+            <div class="select">
+              <select value={animation.transition} onchange={(e) => setAnimation({ ...animation, transition: e.currentTarget.value as Animation["transition"] })}>
+                <option value="fade">Fade</option>
+                <option value="none">None</option>
+              </select>
+            </div>
           </div>
-        </div>
+        {/if}
       {/if}
 
       {#if current.effect === "fixed" || current.effect === "breathing" || current.effect === "ripple" || current.effect === "freestyle" || current.effect === "animation" || current.effect === "commands"}
@@ -738,6 +874,91 @@
           oninput={(v) => update({ software: { ...software, brightness: v }, brightness: v })}
           onchange={() => apply(activeZone)}
         />
+      {:else if software?.kind === "starlight"}
+        <div class="field">
+          <span class="label">Colours</span>
+          <div class="bands">
+            <label class="band">
+              <input
+                type="color"
+                value={software.star}
+                onchange={(e) => {
+                  update({ software: { ...software, star: e.currentTarget.value } });
+                  apply(activeZone);
+                }}
+              />
+              <span>Stars</span>
+            </label>
+            <label class="band">
+              <input
+                type="color"
+                value={software.sky}
+                onchange={(e) => {
+                  update({ software: { ...software, sky: e.currentTarget.value } });
+                  apply(activeZone);
+                }}
+              />
+              <span>Sky</span>
+            </label>
+          </div>
+        </div>
+        <Slider
+          value={software.count}
+          min={5}
+          max={100}
+          label="Star count"
+          suffix="%"
+          oninput={(v) => update({ software: { ...software, count: v } })}
+          onchange={() => apply(activeZone)}
+        />
+        <Slider
+          value={software.speedMs}
+          min={100}
+          max={10000}
+          step={100}
+          label="Speed"
+          suffix="ms"
+          oninput={(v) => update({ software: { ...software, speedMs: v } })}
+          onchange={() => apply(activeZone)}
+        />
+      {:else if software?.kind === "echoPress"}
+        <div class="field">
+          <span class="label">Colours</span>
+          <div class="bands">
+            <label class="band">
+              <input
+                type="color"
+                value={software.echo}
+                onchange={(e) => {
+                  update({ software: { ...software, echo: e.currentTarget.value } });
+                  apply(activeZone);
+                }}
+              />
+              <span>Echo</span>
+            </label>
+            <label class="band">
+              <input
+                type="color"
+                value={software.rest}
+                onchange={(e) => {
+                  update({ software: { ...software, rest: e.currentTarget.value } });
+                  apply(activeZone);
+                }}
+              />
+              <span>Background</span>
+            </label>
+          </div>
+        </div>
+        <Slider
+          value={software.speedMs}
+          min={1000}
+          max={10000}
+          step={100}
+          label="Fade time"
+          suffix="ms"
+          oninput={(v) => update({ software: { ...software, speedMs: v } })}
+          onchange={() => apply(activeZone)}
+        />
       {/if}
 
       {#if software && device.onboardMode}
@@ -759,6 +980,10 @@
             {syncStatus?.screenAuthorised
               ? "Sampling your screen through the desktop portal."
               : "Your desktop will ask once which screen to share."}
+          {:else if software.kind === "starlight"}
+            {keyMap ? "OpenGHub twinkles the keys while it runs." : "OpenGHub twinkles each lighting zone while it runs."}
+          {:else if software.kind === "echoPress"}
+            Keys light up as you press them. OpenGHub reads the presses from the keyboard's own input device.
           {:else}
             Listening to what is playing on the default output.
           {/if}
@@ -963,6 +1188,12 @@
   .frame.add {
     justify-content: center;
     font-size: 16px;
+  }
+
+  .ghub-import {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
   }
 
   .freestyle-hint {

@@ -621,6 +621,8 @@ pub struct ImportReport {
     pub device_definitions: usize,
     pub imported: Vec<ImportedDevice>,
     pub artwork_dir: String,
+    /// G HUB lighting effects found in the core depot and imported.
+    pub lighting_effects: usize,
 }
 
 /// Writes one unpacked device depot into the artwork directory, keyed by
@@ -796,12 +798,22 @@ pub fn import_program_data(root: &Path) -> Result<ImportReport, Error> {
         }
     }
 
+    // The core depot carries G HUB's lighting effect library as well.
+    let lighting_effects = match crate::ghub_effects::import(&lghub) {
+        Ok(lib) => lib.keyframe_count(),
+        Err(e) => {
+            log::info!("no G HUB lighting effects imported: {e}");
+            0
+        }
+    };
+
     Ok(ImportReport {
         build_id: depository.build_id.clone(),
         depots_in_depository: depository.depots.len(),
         device_definitions: defs.len(),
         imported,
         artwork_dir: crate::artwork::dir().display().to_string(),
+        lighting_effects,
     })
 }
 

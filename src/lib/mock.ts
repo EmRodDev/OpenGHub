@@ -498,6 +498,10 @@ export async function mockInvoke<T>(command: string, args: Record<string, unknow
       return undefined as T;
     case "get_lightsync_status":
       return { activeZones: 1, error: null, screenAuthorised: true } as T;
+    case "get_ghub_lighting":
+      return null as T;
+    case "import_ghub_lighting":
+      throw "importing G HUB lighting effects needs the desktop app";
 
     case "apply_assignments":
       return { software: true, onboard: (args.deviceId as string) === "demo-g502" } as T;
