@@ -1008,11 +1008,12 @@ pub fn write_lighting(
         }
     }
 
-    // A wave is one picture across the whole device. Newer keyboards (G316 X 98)
-    // list it among device-level effects, set on zone 0xff, and that is what
-    // G HUB sends (seen in a USB capture). Run per zone instead, the keys'
-    // wave briefly shows stray colours on a few keys (Esc, Q, A).
-    if let (LightingApi::Rgb(idx), LightEffect::Wave { .. }) = (api, effect) {
+    // A wave or a ripple is one picture across the whole device. Newer
+    // keyboards (G316 X 98) list them among device-level effects, set on zone
+    // 0xff, and that is what G HUB sends (seen in USB captures). Run per zone
+    // instead, the keys' wave briefly shows stray colours on a few keys (Esc,
+    // Q, A), and the ripple's colour is not the background G HUB shows.
+    if let (LightingApi::Rgb(idx), LightEffect::Wave { .. } | LightEffect::Ripple { .. }) = (api, effect) {
         let supported = device_effects(h).unwrap_or_default();
         if let Some((effect_index, union)) = pick_effect(effect, rgb, &supported) {
             let mut params = [0u8; 13];

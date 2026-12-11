@@ -349,10 +349,22 @@
   }
 
   /** Freestyle is keyboard-wide: choosing it, or leaving it, moves every zone. */
+  const RIPPLE_DEFAULT_MS = 20;
+  /**
+   * Keyboards with the saturation ripple (0x17, the G316 X 98) light the
+   * whole keyboard in the chosen colour and ripple over it; the classic one
+   * (0x0b) ripples in the colour over dark keys.
+   */
+  const rippleOnBackground = $derived(zones.some((z) => z.effects.includes(0x17)));
+
   function setEffect(effect: LightEffectName) {
     const wasWide = isWide(current.effect);
+    // A rate left over from another effect is far past the ripple's range,
+    // which the keyboard would clamp to its slowest; start at G HUB's 20 ms.
+    const fitRate = (l: LightingSettings) =>
+      effect === "ripple" && (l.rateMs < 2 || l.rateMs > 200) ? { rateMs: RIPPLE_DEFAULT_MS } : {};
     if (isWide(effect) || wasWide) {
-      byZone = Object.fromEntries(Object.entries(byZone).map(([z, l]) => [z, { ...l, effect }]));
+      byZone = Object.fromEntries(Object.entries(byZone).map(([z, l]) => [z, { ...l, effect, ...fitRate(l) }]));
       if (!isWide(effect)) {
         // Reapplying the profile stops whatever OpenGHub was playing on the
         // keys; then every zone gets the new effect, not only the one in view.
@@ -363,7 +375,7 @@
         return;
       }
     } else {
-      update({ effect });
+      update({ effect, ...fitRate(current) });
     }
     void apply(activeZone);
   }
@@ -758,7 +770,7 @@
 
       {#if current.effect === "fixed" || current.effect === "breathing" || current.effect === "ripple" || current.effect === "freestyle" || current.effect === "animation" || current.effect === "commands"}
         <div class="field">
-          <span class="label">Colour</span>
+          <span class="label">{current.effect === "ripple" && rippleOnBackground ? "Background" : "Colour"}</span>
           <ColorWheel
             value={current.color}
             {swatches}

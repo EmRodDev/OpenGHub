@@ -125,6 +125,9 @@ wave makes a few keys (Esc, Q, A) flash other colours, so `write_lighting` sends
 `0xff` whenever the device lists it there. Cycle is still set per zone, as G HUB does.
 G HUB takes software control with `[1, 3, 3]`. Handing control back (`[1, 0, 0]`) reverts to
 the firmware default (a centred blue/pink wave), and effect writes are then refused (error 5).
+Ripple goes to `0xff` the same way (`[0xff, 3, r g b sat 00 00 period_be 00 00, 1]`, G HUB's
+default period 20). On this keyboard the colour is the *background*: the whole keyboard rests
+in it and the ripples run over it, so the UI labels it "Background" for zones with `0x17`.
 `0x0c 0x13 0x18 0x19` are not decoded yet.
 `cargo run --example rgbeffects` dumps any 0x8071 device's effect table.
 
