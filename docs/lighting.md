@@ -140,6 +140,43 @@ an animation. The maths, free of device code, is in `lightfx.rs`.
   from 40 Hz to 10 kHz under one shared gain, so the spectrum keeps its shape. The UI sends each
   LED's key centre from the drawn map, so any drawn keyboard can show it.
 
+## G HUB's own effects
+
+G HUB keeps its effect list as data, in `data/lighting/` of a Program Files install and in the
+`core` depot under ProgramData (`depots/<build>/core/LGHUB/data/lighting`):
+
+- `effect_prefabs.json` lists all 50 effects of G HUB build 894860, each with a `type` and the
+  device classes it supports (`KEYBOARD_RGB_PER_KEY`, `MOUSE_RGB_ZONAL`, …).
+- The `KEYFRAME` ones point at `effects/<name>.json`. Each has a `direction` (`CYCLE`, `BOUNCE`,
+  `RANDOM`), a `speed` in ms, and frames. A frame has a `length`, a `curveType`, and colours by
+  slot and code. Slots are `PERKEY_KEYBOARD` (HID usage), `PERKEY_GKEY` (G-key number),
+  `PERKEY_CONSUMER` (consumer usage: the media keys), `PERKEY_BRANDING` (logo),
+  `PERKEY_INDICATOR`, and `PERKEY_COSMETIC*` light bars.
+- Timing comes from G HUB's preview code. A frame lasts `length × speed` ms and eases into the
+  next frame on its own curve. The curves are CSS cubic-béziers (`INCIRC` =
+  `cubic-bezier(0.55, 0, 1, 0.45)`, `OUTINBACK` = `cubic-bezier(.25, 1.3, .75, -.3)`, …).
+  `NONE` holds the frame and then cuts, which is how Lightning holds the dark for 2.5 s
+  before each flash.
+
+**Settings → Import from G HUB folder** imports them with the artwork, and **LIGHTSYNC →
+Animation → Import G HUB animations** accepts a Program Files folder too. `ghub_effects.rs`
+caches the library in `~/.local/share/openghub/ghub/lighting_effects.json`. `ghub-effects.ts`
+turns an effect into an ordinary animation for the keyboard's LED ids, and it appears in the
+effect list under *G HUB animations*, with G HUB's 50–1000 ms speed slider. As with the
+artwork, nothing from Logitech is bundled.
+
+Keyboard variants of the five animations cover every LED of the G915. Light bars and lock
+indicators have no per-key LED there and are dropped. G HUB has variants for per-key mice,
+headsets, microphones and lights too, and the library keeps them, but OpenGHub plays per-key
+frames on keyboards only.
+
+G HUB's *signature* effects (`SMOOTH_STAR`, `SMOOTH_WAVE`, `PULSAR_POINT`, `G_3_SERIES`, `NEON`,
+`OUTER_SPACE`, `REMIND_ME_OF`, `G_TIDE`) are different. Newer keyboards such as the G316 run
+them in firmware, with two colours, a period and an intensity
+(`firmwareLightingSettings.dualColorParams` in the device depot's `defaults_override.json`).
+The HID++ effect id behind each one is in neither the data nor the frontend, so they wait for
+someone with such a keyboard to capture it.
+
 ## Where G HUB's artwork really comes from
 
 Reverse-engineered from a G HUB 39.1 `C:\ProgramData\LGHUB` tree, a Wireshark capture of a

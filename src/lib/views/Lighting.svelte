@@ -19,7 +19,8 @@
   import { configStore } from "$lib/stores/config.svelte";
   import { deviceStore } from "$lib/stores/devices.svelte";
   import { ui } from "$lib/stores/ui.svelte";
-  import type { Animation, Device, LightEffectName, LightingSettings, SoftwareEffect, ZoneInfo } from "$lib/types";
+  import type { Animation, Device, GhubEffectLibrary, LightEffectName, LightingSettings, SoftwareEffect, ZoneInfo } from "$lib/types";
+  import { GHUB_SPEED, keyframeEffects, toAnimation } from "$lib/ghub-effects";
   import type { ZoneSpot } from "$lib/zones";
 
   interface Props {
@@ -175,7 +176,6 @@
     return e === "freestyle" || e === "animation" || e === "commands" || (!!keyMap && (e === "starlight" || e === "echo" || e === "soundwave"));
   }
 
-
   // -- Freestyle: a colour per key ---------------------------------------------------
 
   /** Freestyle colours by LED id. */
@@ -228,10 +228,66 @@
     ),
   );
 
+  // -- G HUB's own animations, imported from the user's G HUB ------------------------
+
+  let ghubLib = $state<GhubEffectLibrary | null>(null);
+  let importingGhub = $state(false);
+  $effect(() => {
+    untrack(() => api.getGhubLighting().then((l) => (ghubLib = l)).catch(() => {}));
+  });
+  const ghubPresets = $derived(keyMap ? keyframeEffects(ghubLib, "KEYBOARD_RGB_PER_KEY") : []);
+  /** The G HUB effect the current animation came from, if it still matches one. */
+  const ghubCurrent = $derived(
+    current.effect === "animation" && animation.source ? ghubPresets.find((e) => e.id === animation.source) ?? null : null,
+  );
+  /** Frames carry their own G HUB curves, so the transition setting does not apply. */
+  const hasCurves = $derived(animation.frames.some((f) => !!f.curve));
+
+  /** Plays one of G HUB's animations, optionally at another speed. */
+  function loadGhub(id: string, speed?: number) {
+    const fx = ghubPresets.find((e) => e.id === id);
+    if (!fx) return;
+    frameIndex = 0;
+    animation = toAnimation(fx, keyLeds, speed);
+    if (current.effect !== "animation") setEffect("animation");
+    else setAnimation(animation);
+  }
+
+  function chooseEffect(value: string) {
+    if (value.startsWith("ghub:")) loadGhub(value.slice(5));
+    else setEffect(value as LightEffectName);
+  }
+
+  async function importGhubLighting() {
+    let path: string | null = null;
+    try {
+      const { open } = await import("@tauri-apps/plugin-dialog");
+      const picked = await open({ directory: true, title: "Select a G HUB folder (LGHUB in Program Files or ProgramData)" });
+      path = typeof picked === "string" ? picked : null;
+    } catch {
+      ui.toast("The folder picker needs the desktop app.", "error");
+      return;
+    }
+    if (!path) return;
+    importingGhub = true;
+    try {
+      ghubLib = await api.importGhubLighting(path);
+      const n = keyframeEffects(ghubLib, "KEYBOARD_RGB_PER_KEY").length;
+      ui.toast(`Imported G HUB's lighting effects: ${n} keyboard animation${n === 1 ? "" : "s"}.`, "success", 4000);
+    } catch (e) {
+      ui.toast(api.errorMessage(e), "error", 8000);
+    } finally {
+      importingGhub = false;
+    }
+  }
+
   function setAnimation(next: Animation) {
     animation = next;
     void persist().then(() => api.reapplyLighting()).catch((e) => ui.toast(api.errorMessage(e), "error"));
   }
+
+  /** An edited G HUB animation is the user's own from then on. */
+  const custom = (a: Animation): Animation => ({ ...a, source: null, speed: null });
 
   function paintFrame(keys: Key[]) {
     const f = { ...frame, keys: { ...frame.keys } };
@@ -240,22 +296,22 @@
       if (current.color.toLowerCase() === "#000000") delete f.keys[k.led];
       else f.keys[k.led] = current.color;
     }
-    setAnimation({ ...animation, frames: animation.frames.map((x, i) => (i === frameIndex ? f : x)) });
+    setAnimation(custom({ ...animation, frames: animation.frames.map((x, i) => (i === frameIndex ? f : x)) }));
   }
 
   function addFrame() {
     // A copy of the current frame: small changes per frame are the usual way.
     const frames = [...animation.frames];
-    frames.splice(frameIndex + 1, 0, { keys: { ...frame.keys }, durationMs: frame.durationMs });
+    frames.splice(frameIndex + 1, 0, { ...frame, keys: { ...frame.keys } });
     frameIndex += 1;
-    setAnimation({ ...animation, frames });
+    setAnimation(custom({ ...animation, frames }));
   }
 
   function deleteFrame() {
     if (animation.frames.length <= 1) return;
     const frames = animation.frames.filter((_, i) => i !== frameIndex);
     frameIndex = Math.max(0, frameIndex - 1);
-    setAnimation({ ...animation, frames });
+    setAnimation(custom({ ...animation, frames }));
   }
 
   /** OpenGHub's own starting points, generated from the key map. */
@@ -284,6 +340,8 @@
     frameIndex = 0;
     setAnimation({
       name: kind === "scanner" ? "Scanner" : "Rainbow rows",
+      source: null,
+      speed: null,
       frames,
       cycle: kind === "scanner" ? "bounce" : "cycle",
       transition: kind === "scanner" ? "none" : "fade",
@@ -309,6 +367,7 @@
     void apply(activeZone);
   }
 
+  /** Freestyle is keyboard-wide: choosing it, or leaving it, moves every zone. */
   const RIPPLE_DEFAULT_MS = 20;
   /**
    * Keyboards with the saturation ripple (0x17, the G316 X 98) light the
@@ -317,7 +376,6 @@
    */
   const rippleOnBackground = $derived(zones.some((z) => z.effects.includes(0x17)));
 
-  /** Freestyle is keyboard-wide: choosing it, or leaving it, moves every zone. */
   function setEffect(effect: LightEffectName) {
     const wasWide = isWide(current.effect);
     // A rate left over from another effect is far past the ripple's range,
@@ -649,27 +707,61 @@
         <span class="label">Effect</span>
         <div class="select">
           <select
-            value={current.effect}
-            onchange={(e) => setEffect(e.currentTarget.value as LightEffectName)}
+            value={ghubCurrent ? `ghub:${ghubCurrent.id}` : current.effect}
+            onchange={(e) => chooseEffect(e.currentTarget.value)}
           >
             {#each available as name (name)}
               <option value={name}>{EFFECT_LABEL[name]}</option>
             {/each}
+            {#if ghubPresets.length}
+              <optgroup label="G HUB animations">
+                {#each ghubPresets as fx (fx.id)}
+                  <option value="ghub:{fx.id}">{fx.name}</option>
+                {/each}
+              </optgroup>
+            {/if}
           </select>
         </div>
       </div>
 
-      {#if current.effect === "animation"}
+      {#if current.effect === "animation" && keyMap && !ghubPresets.length}
+        <div class="ghub-import">
+          <p class="hint">
+            G HUB's own animations — Verticool, Contrastic, Ocean Wave, Lightning, Red White and
+            Blue — can be imported from a G HUB installation's <code>LGHUB</code> folder.
+          </p>
+          <button class="link" onclick={importGhubLighting} disabled={importingGhub}>
+            {importingGhub ? "Importing…" : "Import G HUB animations"}
+          </button>
+        </div>
+      {/if}
+
+      {#if current.effect === "animation" && ghubCurrent}
+        <!-- G HUB's speed: milliseconds per step of the effect's timeline. -->
+        <Slider
+          value={animation.speed ?? ghubCurrent.keyframes?.speed ?? 100}
+          min={GHUB_SPEED.min}
+          max={GHUB_SPEED.max}
+          step={10}
+          label="Speed"
+          suffix="ms"
+          oninput={(v) => (animation = { ...animation, speed: v })}
+          onchange={(v) => loadGhub(ghubCurrent.id, v)}
+        />
+      {:else if current.effect === "animation"}
         <Slider
           value={frame?.durationMs ?? 300}
           min={50}
-          max={1000}
+          max={Math.max(1000, frame?.durationMs ?? 0)}
           step={10}
           label="Frame {frameIndex + 1} length"
           suffix="ms"
           oninput={(v) => (animation = { ...animation, frames: animation.frames.map((x, i) => (i === frameIndex ? { ...x, durationMs: v } : x)) })}
-          onchange={() => setAnimation(animation)}
+          onchange={() => setAnimation(custom(animation))}
         />
+      {/if}
+
+      {#if current.effect === "animation"}
         <div class="field">
           <span class="label">Cycle</span>
           <div class="select">
@@ -681,15 +773,19 @@
             </select>
           </div>
         </div>
-        <div class="field">
-          <span class="label">Transition</span>
-          <div class="select">
-            <select value={animation.transition} onchange={(e) => setAnimation({ ...animation, transition: e.currentTarget.value as Animation["transition"] })}>
-              <option value="fade">Fade</option>
-              <option value="none">None</option>
-            </select>
+        {#if hasCurves}
+          <p class="hint">Each frame eases into the next on its own curve, as in G HUB.</p>
+        {:else}
+          <div class="field">
+            <span class="label">Transition</span>
+            <div class="select">
+              <select value={animation.transition} onchange={(e) => setAnimation({ ...animation, transition: e.currentTarget.value as Animation["transition"] })}>
+                <option value="fade">Fade</option>
+                <option value="none">None</option>
+              </select>
+            </div>
           </div>
-        </div>
+        {/if}
       {/if}
 
       {#if current.effect === "fixed" || current.effect === "breathing" || current.effect === "ripple" || current.effect === "freestyle" || current.effect === "animation" || current.effect === "commands"}
@@ -1178,6 +1274,12 @@
   .frame.add {
     justify-content: center;
     font-size: 16px;
+  }
+
+  .ghub-import {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
   }
 
   .freestyle-hint {

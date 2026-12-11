@@ -11,6 +11,7 @@ pub mod depot;
 pub mod firmware;
 pub mod gamemode;
 pub mod games;
+pub mod ghub_effects;
 pub mod ghub_settings;
 pub mod hidkeys;
 pub mod keymap;
@@ -162,6 +163,8 @@ pub fn run() {
             commands::apply_onboard_macros,
             commands::restore_onboard_memory,
             commands::import_ghub_program_data,
+            commands::import_ghub_lighting,
+            commands::get_ghub_lighting,
             commands::fetch_device_artwork,
             commands::get_ghub_cache_info,
             commands::get_artwork_layout,

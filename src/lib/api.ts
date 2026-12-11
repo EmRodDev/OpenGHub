@@ -32,6 +32,7 @@ import type {
   WheelSettings,
   SoftwareEffect,
   LightSyncStatus,
+  GhubEffectLibrary,
   DeviceSettings,
   ScriptStatus,
   UdevRuleStatus,
@@ -241,6 +242,10 @@ export const importGhubSettings = (path: string) =>
 export const setZoneSoftwareEffect = (deviceId: string, zone: number, effect: SoftwareEffect | null) =>
   call<void>("set_zone_software_effect", { deviceId, zone, effect });
 export const getLightSyncStatus = () => call<LightSyncStatus>("get_lightsync_status");
+
+/** Imports G HUB's own lighting effects from a G HUB folder the user picks. */
+export const importGhubLighting = (path: string) => call<GhubEffectLibrary>("import_ghub_lighting", { path });
+export const getGhubLighting = () => call<GhubEffectLibrary | null>("get_ghub_lighting");
 
 // -- assignments -----------------------------------------------------------
 

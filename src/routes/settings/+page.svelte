@@ -52,7 +52,8 @@
       lastImport = await api.importGhubProgramData(path);
       ghubCache = await api.getGhubCacheInfo().catch(() => null);
       await artwork.load();
-      ui.toast(`Imported ${lastImport.imported.length} device(s) from G HUB build ${lastImport.buildId}.`, "success", 5000);
+      const fx = lastImport.lightingEffects ? ` and ${lastImport.lightingEffects} lighting animations` : "";
+      ui.toast(`Imported ${lastImport.imported.length} device(s)${fx} from G HUB build ${lastImport.buildId}.`, "success", 5000);
     } catch (e) {
       ui.toast(api.errorMessage(e), "error", 8000);
     } finally {
@@ -256,7 +257,8 @@ KERNEL=="hidraw*", ATTRS{idVendor}=="046d", TAG+="uaccess"`;
       zones and buttons in a per-device <em>depot</em>. Point OpenGHub at a G HUB installation's
       <code>C:\ProgramData\LGHUB</code> folder and it imports what is there — and caches the
       depot index, so any device you connect later is fetched straight from Logitech's CDN the
-      same way G HUB does it.
+      same way G HUB does it. G HUB's own lighting animations (Verticool, Ocean Wave, Lightning, …)
+      come along from the same folder.
     </p>
     {#if ghubCache}
       <dl class="facts">

@@ -192,6 +192,8 @@ export type LightEffectName =
 export interface AnimationFrame {
   keys: Record<string, string>;
   durationMs: number;
+  /** G HUB curve easing this frame into the next (`LINEAR`, `NONE`, `INCIRC`, …). */
+  curve?: string | null;
 }
 
 export interface Animation {
@@ -199,6 +201,33 @@ export interface Animation {
   frames: AnimationFrame[];
   cycle: "cycle" | "reverse" | "bounce" | "random";
   transition: "none" | "fade";
+  /** Id of the G HUB effect this was imported from. */
+  source?: string | null;
+  /** G HUB speed: ms per frame-length unit. */
+  speed?: number | null;
+}
+
+/** One frame of a G HUB keyframe effect, keyed `SLOT:code`. */
+export interface GhubKeyframe {
+  length: number;
+  curve?: string | null;
+  keys: Record<string, string>;
+}
+
+/** An entry of G HUB's lighting effect library (imported from the user's G HUB). */
+export interface GhubEffect {
+  id: string;
+  name: string;
+  kind: string;
+  deviceSupport: string[];
+  default: boolean;
+  infoPath?: string | null;
+  keyframes?: { direction: string; speed: number; frames: GhubKeyframe[] } | null;
+}
+
+export interface GhubEffectLibrary {
+  source: string;
+  effects: GhubEffect[];
 }
 
 /** A screen region as fractions of the monitor. */
@@ -565,6 +594,8 @@ export interface ImportReport {
   deviceDefinitions: number;
   imported: ImportedDevice[];
   artworkDir: string;
+  /** G HUB keyframe lighting effects imported from the core depot. */
+  lightingEffects: number;
 }
 
 export interface LightingRequest {

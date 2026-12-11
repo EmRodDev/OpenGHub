@@ -1,8 +1,9 @@
 //! Per-key lighting OpenGHub plays itself on keyboards:
 //!
 //! - **Animations** (G HUB's LIGHTSYNC ANIMATIONS): a sequence of Freestyle
-//!   frames. Each frame shows for its duration and, with a fade, blends into
-//!   the next one.
+//!   frames. Each frame shows for its duration and, with a curve, eases into
+//!   the next one; G HUB's own keyframe effects (Verticool, Ocean Wave,
+//!   Lightning, …) are imported into this same shape, curves and all.
 //! - **Starlight**: random keys twinkle between a sky and a star colour.
 //! - **Echo Press**: a key lights up when pressed and fades back.
 //! - **Sound wave**: the music's spectrum drawn across the keys.
@@ -34,6 +35,10 @@ pub struct Frame {
     /// How long this frame shows, in ms.
     #[serde(default = "default_frame_ms")]
     pub duration_ms: u32,
+    /// G HUB curve easing this frame into the next (`LINEAR`, `NONE`,
+    /// `INCIRC`, …). Without one the animation's `transition` decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curve: Option<String>,
 }
 
 fn default_frame_ms() -> u32 {
@@ -53,6 +58,12 @@ pub struct Animation {
     /// `none` | `fade`
     #[serde(default = "default_transition")]
     pub transition: String,
+    /// The G HUB effect this was imported from, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// G HUB's speed for it: ms per frame-length unit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<u32>,
 }
 
 fn default_cycle() -> String {
@@ -111,11 +122,11 @@ fn blend(a: &Colours, b: &Colours, t: f32) -> Colours {
 }
 
 /// The curve a frame eases into the next one with.
-fn curve_of(anim: &Animation) -> &'static str {
-    if anim.transition == "fade" {
-        "LINEAR"
-    } else {
-        "NONE"
+fn curve_of<'a>(anim: &'a Animation, frame: &'a Frame) -> &'a str {
+    match &frame.curve {
+        Some(c) => c,
+        None if anim.transition == "fade" => "LINEAR",
+        None => "NONE",
     }
 }
 
@@ -179,7 +190,7 @@ fn run_frames(anim: &Animation, paint: &mut Painter, alive: &dyn Fn() -> bool) {
             let frame = &anim.frames[f];
             let here = colours(frame);
             let hold = Duration::from_millis(frame.duration_ms.clamp(20, 600_000) as u64);
-            let curve = curve_of(anim);
+            let curve = curve_of(anim, frame);
             if curve == "NONE" {
                 paint.show(here);
                 if !wait(hold, alive) {
@@ -364,9 +375,11 @@ mod tests {
     fn anim(cycle: &str, n: usize) -> Animation {
         Animation {
             name: String::new(),
-            frames: (0..n).map(|_| Frame { keys: HashMap::new(), duration_ms: 100 }).collect(),
+            frames: (0..n).map(|_| Frame { keys: HashMap::new(), duration_ms: 100, curve: None }).collect(),
             cycle: cycle.into(),
             transition: "none".into(),
+            source: None,
+            speed: None,
         }
     }
 
@@ -385,6 +398,23 @@ mod tests {
         let a: Colours = [(1, [0, 0, 0])].into();
         let b: Colours = [(1, [200, 100, 50])].into();
         assert_eq!(blend(&a, &b, 0.5)[&1], [100, 50, 25]);
+    }
+
+    #[test]
+    fn frame_curve_overrides_the_transition() {
+        let mut a = anim("cycle", 2);
+        assert_eq!(curve_of(&a, &a.frames[0]), "NONE");
+        a.transition = "fade".into();
+        assert_eq!(curve_of(&a, &a.frames[0]), "LINEAR");
+        a.frames[0].curve = Some("INCIRC".into());
+        assert_eq!(curve_of(&a, &a.frames[0]), "INCIRC");
+    }
+
+    #[test]
+    fn older_animations_still_load() {
+        let a: Animation = serde_json::from_str(r##"{"name":"x","frames":[{"keys":{"1":"#ff0000"},"durationMs":50}],"cycle":"bounce","transition":"none"}"##).unwrap();
+        assert_eq!(a.frames[0].curve, None);
+        assert_eq!(a.source, None);
     }
 
     #[test]
