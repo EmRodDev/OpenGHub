@@ -63,6 +63,46 @@ later than 0x8070's) and sets them with `setRgbClusterEffect`, whose payload mat
   intensity) and ripple (`0x0b`, colour and a 2–200 ms rate). Only the horizontal wave direction
   (`1`) is confirmed so far.
 
+### Saturation effects and device-level effects (G316 X 98)
+
+The G316 X 98 (`c36b`) has `0x8071` and `0x8081`, with zone 0 "Primary" (the keys) and zone 1
+"Combined" (a 30-LED light bar). Its keys take G915-numbered LED ids; the bar's LEDs are ids
+160–179 then 212–221, left to right, which G HUB calls `PERKEY_COSMETIC_3` (verified on the
+hardware). `keyboards/g316.ts` draws both, so the per-key effects and G HUB's animations light
+all 125 LEDs. Instead of the classic cycle, wave and ripple it offers forms
+with a saturation byte: `0x15` cycle, `0x16` wave and `0x17` ripple (zone 0 only). G HUB calls
+them COLOR_CYCLE_S, COLORWAVE_S and RIPPLE_S. Their unions match Solaar's table:
+
+| Effect | Union (10 bytes) |
+|---|---|
+| `0x15` cycle | `[_, sat, _, _, _, _, period_hi, period_lo, intensity, _]` |
+| `0x16` wave | as cycle, plus `direction` at byte 9 |
+| `0x17` ripple | `[r, g, b, sat, _, _, period_hi, period_lo, _, _]` |
+
+`write_lighting` falls back to the saturation form, at saturation 255, when a zone lacks the
+classic id, so Cycle, Colour wave and Ripple work without new UI.
+
+The keyboard also lists *device-level* effects, set on cluster `0xff` and read with
+`getInfo [0xff, i, 0]`: `0x0c 0x13 0x16 0x17 0x18 0x19`. USB captures of G HUB show it sets
+the wave and the ripple there, once, rather than per zone:
+
+```
+wave:   setRgbClusterEffect [0xff, 2, 00 ff 00 00 00 00 13 88 64 01, 1]   sat 255, 5000 ms, dir 1
+ripple: setRgbClusterEffect [0xff, 3, 88 88 88 ff 00 00 00 14 00 00, 1]   #888888, sat 255, 20
+```
+
+Set per zone instead, the wave on the keys makes a few keys (Esc, Q, A) flash other colours,
+and the ripple does not look like G HUB's. So `write_lighting` sends a wave or a ripple to
+`0xff` whenever the device lists it there; cycle stays per zone, as G HUB sends it. On this
+keyboard the ripple's colour is the background: the keyboard rests in it and the ripples run
+over it, so the UI labels it "Background" for zones with `0x17`, and Ripple starts at G HUB's
+period of 20.
+
+Other observations: G HUB takes software control with `[1, 3, 3]`. Handing control back
+(`[1, 0, 0]`) returns the keyboard to its firmware default (a centred blue/pink wave), and
+effect writes are then refused with error 5. `0x0c 0x13 0x18 0x19` are not decoded yet.
+`cargo run --example rgbeffects` dumps any `0x8071` device's zone and effect table.
+
 ## Per-key lighting, animations and command lighting
 
 `0x8081` sets individual keys: fn 1 takes up to four `[led, r, g, b]`, fn 6 one colour and up to
@@ -79,6 +119,29 @@ numbering OpenRGB documents. `src/lib/keyboards/g915.ts` is OpenGHub's own drawn
   in their group colours; each group's colour can be overridden or set to none.
 
 Every profile's lighting is written on profile switch, not only its software effects.
+
+## Starlight, Echo Press and Sound wave
+
+Three more software effects. On a drawn keyboard they run key by key in `animation.rs`, like
+an animation. The maths, free of device code, is in `lightfx.rs`.
+
+- **Starlight** (G HUB's, with its ranges: star and sky colours, star count 5–100, speed
+  100–10000 ms). Random keys twinkle from the sky colour to the star colour and back. On a
+  device without a drawn map, each lighting zone twinkles on its own, streamed like the
+  screen sampler.
+- **Echo Press** (G HUB's: echo and background colours, fade 1000–10000 ms). A pressed key
+  flashes and fades back. The presses come from the keyboard's own HID interface
+  (`hidkeys.rs`): the report descriptor is parsed for its keyboard fields, so N-key bitmaps and
+  the boot array both work. hidraw gets every report even while another program (Steam, a
+  remapper, a VM) holds an `EVIOCGRAB` on the evdev nodes, and OpenGHub's udev rule already
+  opens it, so no `input` group is needed. Keyboards behind a receiver have no hidraw node of
+  their own name and fall back to the evdev nodes.
+- **Sound wave** (OpenGHub's own): the spectrum of what is playing, like a media player's
+  visualiser. Each column of keys is a frequency band, bass on the left. The bars rise from
+  the bottom row, or out from the middle with *Mirrored*, in one colour over a background (black
+  by default). It shares the audio visualizer's `parec` capture, split into 24 log-spaced bands
+  from 40 Hz to 10 kHz under one shared gain, so the spectrum keeps its shape. The UI sends each
+  LED's key centre from the drawn map, so any drawn keyboard can show it.
 
 ## G HUB's own effects
 
@@ -105,47 +168,10 @@ turns an effect into an ordinary animation for the keyboard's LED ids, and it ap
 effect list under *G HUB animations*, with G HUB's 50–1000 ms speed slider. As with the
 artwork, nothing from Logitech is bundled.
 
-**G316 X 98** (`c36b`): only `0x8071` (zones "Primary" and "Combined", firmware effects
-`0x00 0x01 0x0a 0x15 0x16 0x17`) and `0x8081`. Its keys take G915-numbered LED ids. It also has
-a bar of 30 LEDs between the F-row and the number row, with ids 160–179 and 212–221 from left
-to right; G HUB calls it `PERKEY_COSMETIC_3`. Both were verified on the hardware.
-`keyboards/g316.ts` draws both, and the G HUB animations light all 125 LEDs. Instead of the
-classic cycle, wave and ripple it has their saturation forms, `0x15` cycle, `0x16` wave and
-`0x17` ripple (zone 0 only). G HUB calls them COLOR_CYCLE_S, COLORWAVE_S and RIPPLE_S. Their
-unions, after Solaar's table, are: cycle `[_, sat, _, _, _, _, period_hi, period_lo, intensity, _]`,
-wave the same plus `direction` at byte 9, and ripple `[r, g, b, sat, _, _, period_hi, period_lo, _, _]`.
-`write_lighting` uses the saturation form, at saturation 255, when a zone lacks the classic id,
-so the UI's Cycle / Wave / Ripple work unchanged.
-
-Zone 0 is the keys and zone 1 ("Combined") the light bar. The keyboard also lists
-*device-level* effects, set on zone `0xff` (`getInfo [0xff, i, 0]`): `0x0c 0x13 0x16 0x17
-0x18 0x19`. A USB capture of G HUB shows it sends the wave there once, not per zone:
-`setRgbClusterEffect [0xff, 2, 00 ff 00 00 00 00 13 88 64 01, 1]`. Run per zone, the keys'
-wave makes a few keys (Esc, Q, A) flash other colours, so `write_lighting` sends a wave to
-`0xff` whenever the device lists it there. Cycle is still set per zone, as G HUB does.
-G HUB takes software control with `[1, 3, 3]`. Handing control back (`[1, 0, 0]`) reverts to
-the firmware default (a centred blue/pink wave), and effect writes are then refused (error 5).
-Ripple goes to `0xff` the same way (`[0xff, 3, r g b sat 00 00 period_be 00 00, 1]`, G HUB's
-default period 20). On this keyboard the colour is the *background*: the whole keyboard rests
-in it and the ripples run over it, so the UI labels it "Background" for zones with `0x17`.
-`0x0c 0x13 0x18 0x19` are not decoded yet.
-`cargo run --example rgbeffects` dumps any 0x8071 device's effect table.
-
 Keyboard variants of the five animations cover every LED of the G915. Light bars and lock
 indicators have no per-key LED there and are dropped. G HUB has variants for per-key mice,
 headsets, microphones and lights too, and the library keeps them, but OpenGHub plays per-key
 frames on keyboards only.
-
-Two more software effects are in G HUB's list. OpenGHub runs both, with G HUB's slider ranges:
-
-- **Starlight** (`starColor`, `skyColor`, star count 5–100, speed 100–10000 ms). On a drawn
-  keyboard random keys twinkle. On any other device each zone twinkles on its own, streamed
-  like the screen sampler.
-- **Echo Press** (`echoColor`, `restColor`, fade 1000–10000 ms), keyboards only. A pressed key
-  flashes and fades back. Presses come from the keyboard's evdev node, read the same way the
-  MR recorder reads them. The udev rule does not open `/dev/input` (that would let any program
-  of the seat user read keystrokes), so you need to be in the `input` group. Without it the
-  effect explains why it is not reacting.
 
 G HUB's *signature* effects (`SMOOTH_STAR`, `SMOOTH_WAVE`, `PULSAR_POINT`, `G_3_SERIES`, `NEON`,
 `OUTER_SPACE`, `REMIND_ME_OF`, `G_TIDE`) are different. Newer keyboards such as the G316 run

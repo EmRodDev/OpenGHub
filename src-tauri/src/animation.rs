@@ -6,6 +6,7 @@
 //!   Lightning, …) are imported into this same shape, curves and all.
 //! - **Starlight**: random keys twinkle between a sky and a star colour.
 //! - **Echo Press**: a key lights up when pressed and fades back.
+//! - **Sound wave**: the music's spectrum drawn across the keys.
 //!
 //! Only keys whose colour changed are written after the first frame, which
 //! keeps a wireless keyboard responsive; fades are sampled against the clock,
@@ -76,8 +77,8 @@ fn default_transition() -> String {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Show {
     Frames(Animation),
-    /// `SoftwareEffect::Starlight` / `EchoPress` with their LED list, and the
-    /// keyboard's evdev name (Echo Press listens to its key presses).
+    /// `SoftwareEffect::Starlight` / `EchoPress` / `SoundWave` with their LED
+    /// list, and the keyboard's name (Echo Press listens to its key presses).
     Software(SoftwareEffect, String),
 }
 

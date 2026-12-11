@@ -994,8 +994,8 @@ pub fn apply_lighting_profiles(app: &tauri::AppHandle) {
             animator.stop(&snap.id);
             continue;
         };
-        // Keyboard animations, per-key Starlight and Echo Press are played by
-        // OpenGHub, frame by frame.
+        // Keyboard animations, per-key Starlight, Echo Press and Sound wave
+        // are played by OpenGHub, frame by frame.
         match animator_show(dp, &snap.name) {
             Some(show) if snap.online => animator.play(app.clone(), &snap.id, show),
             _ => animator.stop(&snap.id),
@@ -1017,8 +1017,8 @@ pub fn apply_lighting_profiles(app: &tauri::AppHandle) {
 }
 
 /// What the animator should play for a device profile, if anything: an
-/// animation, or a Starlight / Echo Press with a per-key LED list. `name` is
-/// the device's name, whose first word finds its evdev node.
+/// animation, or a Starlight / Echo Press / Sound wave with a per-key LED
+/// list. `name` is the device's name, whose first word finds its input nodes.
 fn animator_show(dp: &profiles::DeviceProfile, name: &str) -> Option<animation::Show> {
     let input = name.split_whitespace().next().unwrap_or(name).to_string();
     for l in dp.lighting_zones.values() {

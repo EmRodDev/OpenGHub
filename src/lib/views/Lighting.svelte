@@ -1068,7 +1068,7 @@
           {:else if software.kind === "soundWave"}
             The keyboard shows the spectrum of what is playing on the default output, bass on the left.
           {:else if software.kind === "echoPress"}
-            Keys light up as you press them. OpenGHub reads the presses from the keyboard's own input device.
+            Keys light up as you press them. OpenGHub reads the presses from the keyboard's own HID interface.
           {:else}
             Listening to what is playing on the default output.
           {/if}
